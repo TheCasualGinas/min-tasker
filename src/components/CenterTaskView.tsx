@@ -570,7 +570,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       }}
                       onBlur={() => handleSaveTaskRename(st.id)}
                       onClick={(e) => e.stopPropagation()}
-                      className="bg-transparent border-b border-white text-white text-[15px] leading-6 font-normal focus:outline-none w-full [word-spacing:0.12em] tracking-normal"
+                      className="bg-transparent border-b border-white text-white text-[15px] leading-6 font-normal focus:outline-none w-full [word-spacing:0.12em] tracking-[0.018em]"
                     />
                   ) : (
                     <span
@@ -581,7 +581,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         setRenameTaskValue(st.title);
                       }}
                       title="Right-click to rename"
-                      className={`text-[15px] font-normal break-words whitespace-normal leading-6 transition-colors duration-150 [word-spacing:0.12em] tracking-normal ${
+                      className={`text-[15px] font-normal break-words whitespace-normal leading-6 transition-colors duration-150 [word-spacing:0.12em] tracking-[0.018em] ${
                         st.completed
                           ? 'line-through text-white/30'
                           : 'text-white/70 group-hover/st:text-white'
@@ -1056,7 +1056,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         }}
                         onBlur={() => handleSaveTaskRename(task.id)}
                         onClick={(e) => e.stopPropagation()}
-                        className={`bg-transparent border-b border-white text-white font-normal focus:outline-none w-full [word-spacing:0.12em] tracking-normal ${
+                        className={`bg-transparent border-b border-white text-white font-normal focus:outline-none w-full [word-spacing:0.12em] tracking-[0.018em] ${
                           isCenterMode
                             ? 'text-lg sm:text-xl leading-7 sm:leading-8'
                             : 'text-sm leading-5'
@@ -1075,7 +1075,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           isCenterMode
                             ? 'text-lg sm:text-xl leading-7 sm:leading-8'
                             : 'text-sm leading-5'
-                        } font-normal tracking-normal [word-spacing:0.12em] break-words whitespace-normal transition-colors duration-200 ${
+                        } font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal transition-colors duration-200 ${
                           task.completed
                             ? 'line-through text-white/30'
                             : 'text-white/75 group-hover/main:text-white'
