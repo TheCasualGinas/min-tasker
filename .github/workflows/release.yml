@@ -37,10 +37,10 @@ jobs:
         if: matrix.os == 'windows-latest'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win -c.publish.provider=github -c.publish.releaseType=release --publish always
+        run: npx electron-builder --win --publish always
 
       - name: Package and Publish (Linux)
         if: matrix.os == 'ubuntu-latest'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --linux AppImage tar.gz -c.publish.provider=github -c.publish.releaseType=release --publish always
+        run: npx electron-builder --linux AppImage tar.gz --publish always
