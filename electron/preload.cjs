@@ -1,0 +1,26 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  platform: process.platform,
+  isElectron: true,
+  getDataDir: () => ipcRenderer.invoke('get-data-dir'),
+  getDataDirStatus: () => ipcRenderer.invoke('get-data-dir-status'),
+  chooseDataDir: () => ipcRenderer.invoke('choose-data-dir'),
+  createDataDir: (folderName) => ipcRenderer.invoke('create-data-dir', folderName),
+  openDataDir: () => ipcRenderer.invoke('open-data-dir'),
+  loadLocalData: () => ipcRenderer.invoke('load-local-data'),
+  saveLocalData: (data) => ipcRenderer.invoke('save-local-data', data),
+  onSyncDataUpdated: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('sync-data-updated', listener);
+    return () => ipcRenderer.removeListener('sync-data-updated', listener);
+  },
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  quitAndInstallUpdate: () => ipcRenderer.invoke('quit-and-install-update'),
+  onUpdateStatus: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('update-status', listener);
+    return () => ipcRenderer.removeListener('update-status', listener);
+  }
+});

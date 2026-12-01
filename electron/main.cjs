@@ -1,0 +1,654 @@
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch (err) {
+  console.warn('electron-updater not available:', err?.message);
+}
+
+app.setName('Min Tasker');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.mintasker.app');
+}
+
+let mainWindow = null;
+let folderWatcher = null;
+let folderPollInterval = null;
+let watchDebounceTimer = null;
+let lastSelfWriteTime = 0;
+let lastSyncedSignature = '';
+let lastFolderFingerprint = '';
+const listFileMap = new Map(); // listId -> fileName inside current dataDir
+
+function sanitizeFileName(name) {
+  const cleaned = String(name || 'list')
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/, '');
+  return cleaned || 'list';
+}
+
+function isIgnoredSyncFile(fileName) {
+  if (!fileName || !fileName.toLowerCase().endsWith('.json')) return true;
+  const lower = fileName.toLowerCase();
+  if (lower === 'tasks.json' || lower === '_order.json') return true;
+  if (fileName.startsWith('.')) return true;
+  if (lower.includes('.sync-conflict-') || lower.includes('.tmp')) return true;
+  return false;
+}
+
+function atomicWriteIfChanged(filePath, content) {
+  try {
+    if (fs.existsSync(filePath)) {
+      const existing = fs.readFileSync(filePath, 'utf-8');
+      if (existing === content) return false;
+    }
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, content, 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+    return true;
+  } catch (err) {
+    console.error('Atomic write error:', filePath, err);
+    return false;
+  }
+}
+
+function normalizeTaskForSync(t, listId, index) {
+  const id = t && t.id ? String(t.id) : `task-${listId}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+  return {
+    id,
+    title: typeof t?.title === 'string' ? t.title : '',
+    completed: Boolean(t?.completed),
+    listId,
+    notes: typeof t?.notes === 'string' ? t.notes : '',
+    subtasks: Array.isArray(t?.subtasks)
+      ? t.subtasks.filter(Boolean).map((st, idx) => normalizeTaskForSync(st, listId, idx))
+      : [],
+    createdAt: t?.createdAt || new Date().toISOString(),
+  };
+}
+
+function migrateLegacyTasksJsonIfNeeded(currentDir) {
+  const legacyFile = path.join(currentDir, 'tasks.json');
+  if (!fs.existsSync(legacyFile)) return false;
+
+  const existingListFiles = fs.readdirSync(currentDir).filter((f) => !isIgnoredSyncFile(f));
+  if (existingListFiles.length > 0) return false;
+
+  try {
+    const raw = fs.readFileSync(legacyFile, 'utf-8');
+    const parsed = JSON.parse(raw);
+    const lists = Array.isArray(parsed?.lists) ? parsed.lists : [];
+    const tasks = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
+
+    if (lists.length === 0 && tasks.length === 0) return false;
+
+    const effectiveLists = lists.length > 0 ? lists : [{ id: 'list-default', name: 'Tasks', description: '' }];
+    saveFolderData(currentDir, { lists: effectiveLists, tasks });
+
+    // Keep backup of legacy tasks.json so user never loses data
+    const backupFile = path.join(currentDir, 'tasks.json.bak');
+    if (!fs.existsSync(backupFile)) {
+      fs.renameSync(legacyFile, backupFile);
+    }
+    return true;
+  } catch (err) {
+    console.error('Error migrating legacy tasks.json:', err);
+    return false;
+  }
+}
+
+function loadFolderData(currentDir) {
+  try {
+    if (!fs.existsSync(currentDir)) return null;
+
+    migrateLegacyTasksJsonIfNeeded(currentDir);
+
+    const files = fs.readdirSync(currentDir).filter((f) => !isIgnoredSyncFile(f));
+    if (files.length === 0) return null;
+
+    // Read optional list order
+    let listOrder = [];
+    const orderFile = path.join(currentDir, '_order.json');
+    if (fs.existsSync(orderFile)) {
+      try {
+        const orderParsed = JSON.parse(fs.readFileSync(orderFile, 'utf-8'));
+        if (Array.isArray(orderParsed?.listOrder)) {
+          listOrder = orderParsed.listOrder.map(String);
+        }
+      } catch (e) {}
+    }
+
+    listFileMap.clear();
+    const loadedEntries = [];
+
+    for (const fileName of files) {
+      const fullPath = path.join(currentDir, fileName);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+
+        const raw = fs.readFileSync(fullPath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') continue;
+
+        const baseName = fileName.replace(/\.json$/i, '');
+        const listId = parsed.id ? String(parsed.id) : `list-${baseName}`;
+        const listName = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : baseName;
+        const description = typeof parsed.description === 'string' ? parsed.description : '';
+        const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+        const normalizedTasks = rawTasks
+          .filter(Boolean)
+          .map((t, idx) => normalizeTaskForSync(t, listId, idx));
+
+        listFileMap.set(listId, fileName);
+        loadedEntries.push({
+          list: { id: listId, name: listName, description },
+          tasks: normalizedTasks,
+          mtimeMs: stat.mtimeMs,
+          fileName,
+        });
+      } catch (err) {
+        console.error(`Skipping invalid list file "${fileName}":`, err);
+      }
+    }
+
+    if (loadedEntries.length === 0) return null;
+
+    // Sort by _order.json first; newly dropped files appear after in alphabetical/mtime order
+    const orderIndexMap = new Map(listOrder.map((id, idx) => [id, idx]));
+    loadedEntries.sort((a, b) => {
+      const idxA = orderIndexMap.has(a.list.id) ? orderIndexMap.get(a.list.id) : Number.MAX_SAFE_INTEGER;
+      const idxB = orderIndexMap.has(b.list.id) ? orderIndexMap.get(b.list.id) : Number.MAX_SAFE_INTEGER;
+      if (idxA !== idxB) return idxA - idxB;
+      return a.fileName.localeCompare(b.fileName);
+    });
+
+    const lists = loadedEntries.map((e) => e.list);
+    const tasks = loadedEntries.flatMap((e) => e.tasks);
+    const result = { lists, tasks };
+    lastSyncedSignature = JSON.stringify(result);
+    lastFolderFingerprint = getFolderStatFingerprint(currentDir);
+    return result;
+  } catch (err) {
+    console.error('Error loading sync folder:', err);
+    return null;
+  }
+}
+
+function saveFolderData(currentDir, data) {
+  try {
+    if (!fs.existsSync(currentDir)) {
+      fs.mkdirSync(currentDir, { recursive: true });
+    }
+
+    const lists = Array.isArray(data?.lists) ? data.lists : [];
+    const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+
+    lastSelfWriteTime = Date.now();
+
+    const activeListIds = new Set(lists.map((l) => l.id));
+    const usedFileNames = new Set();
+
+    // Reserve already-mapped filenames for active lists
+    for (const list of lists) {
+      const mapped = listFileMap.get(list.id);
+      if (mapped) usedFileNames.add(mapped.toLowerCase());
+    }
+
+    // Write each list into its own .json file (only if changed)
+    for (const list of lists) {
+      let fileName = listFileMap.get(list.id);
+      if (!fileName) {
+        const base = sanitizeFileName(list.name);
+        let candidate = `${base}.json`;
+        if (usedFileNames.has(candidate.toLowerCase()) || fs.existsSync(path.join(currentDir, candidate))) {
+          const shortId = String(list.id).replace(/[^a-zA-Z0-9]/g, '').slice(-5) || Date.now().toString(36);
+          candidate = `${base}-${shortId}.json`;
+        }
+        fileName = candidate;
+        listFileMap.set(list.id, fileName);
+        usedFileNames.add(fileName.toLowerCase());
+      }
+
+      const listTasks = tasks.filter((t) => t.listId === list.id);
+      const payload = {
+        id: list.id,
+        name: list.name,
+        description: list.description || '',
+        tasks: listTasks,
+      };
+      const filePath = path.join(currentDir, fileName);
+      atomicWriteIfChanged(filePath, JSON.stringify(payload, null, 2));
+    }
+
+    // Remove files belonging to lists that were deleted in-app
+    for (const [mappedId, mappedFile] of Array.from(listFileMap.entries())) {
+      if (!activeListIds.has(mappedId)) {
+        const fullPath = path.join(currentDir, mappedFile);
+        try {
+          if (fs.existsSync(fullPath)) {
+            fs.unlinkSync(fullPath);
+          }
+        } catch (err) {
+          console.error('Error removing deleted list file:', fullPath, err);
+        }
+        listFileMap.delete(mappedId);
+      }
+    }
+
+    // Save list order metadata
+    const orderFile = path.join(currentDir, '_order.json');
+    atomicWriteIfChanged(orderFile, JSON.stringify({ listOrder: lists.map((l) => l.id) }, null, 2));
+
+    lastSyncedSignature = JSON.stringify({ lists, tasks });
+    lastFolderFingerprint = getFolderStatFingerprint(currentDir);
+    lastSelfWriteTime = Date.now();
+    return true;
+  } catch (err) {
+    console.error('Error saving sync folder:', err);
+    return false;
+  }
+}
+
+function getFolderStatFingerprint(dir) {
+  try {
+    if (!dir || !fs.existsSync(dir)) return '';
+    const entries = fs
+      .readdirSync(dir)
+      .filter((f) => {
+        const lower = f.toLowerCase();
+        if (!lower.endsWith('.json')) return false;
+        if (f.startsWith('.') || lower.includes('.tmp') || lower.includes('.sync-conflict-')) return false;
+        return true;
+      })
+      .sort();
+
+    return entries
+      .map((name) => {
+        try {
+          const st = fs.statSync(path.join(dir, name));
+          return `${name}:${Math.floor(st.mtimeMs)}:${st.size}`;
+        } catch {
+          return name;
+        }
+      })
+      .join('|');
+  } catch {
+    return '';
+  }
+}
+
+function checkAndSyncFromDisk(force = false) {
+  if (!force && Date.now() - lastSelfWriteTime < 1000) return;
+  const activeDir = getConfiguredDataDir();
+  if (!activeDir || !fs.existsSync(activeDir)) return;
+
+  const fp = getFolderStatFingerprint(activeDir);
+  if (!force && fp === lastFolderFingerprint) return;
+
+  lastFolderFingerprint = fp;
+  const prevSig = lastSyncedSignature;
+  const freshData = loadFolderData(activeDir);
+  if (freshData && lastSyncedSignature !== prevSig && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('sync-data-updated', freshData);
+  }
+}
+
+function setupFolderWatcher() {
+  if (folderWatcher) {
+    try {
+      folderWatcher.close();
+    } catch (e) {}
+    folderWatcher = null;
+  }
+  if (folderPollInterval) {
+    clearInterval(folderPollInterval);
+    folderPollInterval = null;
+  }
+
+  const currentDir = getConfiguredDataDir();
+  if (!currentDir || !fs.existsSync(currentDir)) {
+    return;
+  }
+
+  lastFolderFingerprint = getFolderStatFingerprint(currentDir);
+
+  try {
+    folderWatcher = fs.watch(currentDir, { persistent: false }, (_eventType, fileName) => {
+      if (fileName) {
+        const lower = String(fileName).toLowerCase();
+        if (lower.includes('.tmp') || lower.startsWith('.')) return;
+      }
+
+      // Ignore events triggered by our own save
+      if (Date.now() - lastSelfWriteTime < 1000) return;
+
+      if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = setTimeout(() => {
+        checkAndSyncFromDisk(false);
+      }, 350);
+    });
+  } catch (err) {
+    console.error('Error setting up folder watcher:', err);
+  }
+
+  // Lightweight fallback poll every 2.5s (handles Linux Syncthing atomic renames & mounted folders reliably)
+  folderPollInterval = setInterval(() => {
+    checkAndSyncFromDisk(false);
+  }, 2500);
+}
+
+// Config file storing user's selected Vault / data folder
+function getConfigFile() {
+  const userDir = app.getPath('userData');
+  return path.join(userDir, 'config.json');
+}
+
+// Returns the user-configured Vault folder ONLY if configured and still present on disk
+function getConfiguredDataDir() {
+  try {
+    const cfgPath = getConfigFile();
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      if (cfg.dataDir && typeof cfg.dataDir === 'string' && fs.existsSync(cfg.dataDir)) {
+        return cfg.dataDir;
+      }
+    }
+  } catch (err) {
+    console.error('Error reading config:', err);
+  }
+  return null;
+}
+
+function getDataDir() {
+  return getConfiguredDataDir() || '';
+}
+
+function setDataDir(newDir) {
+  try {
+    const cfgPath = getConfigFile();
+    const userDir = path.dirname(cfgPath);
+    if (!fs.existsSync(userDir)) fs.mkdirSync(userDir, { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify({ dataDir: newDir }, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('Error writing config:', err);
+  }
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 780,
+    minHeight: 520,
+    backgroundColor: '#000000',
+    title: 'Min Tasker',
+    icon: path.join(__dirname, process.platform === 'win32' ? '../public/icon.ico' : '../public/icon.png'),
+    show: false,
+    frame: true,
+    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#000000',
+      symbolColor: '#8E8E8E',
+      height: 34
+    },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: false,
+      backgroundThrottling: false,
+      spellcheck: false
+    }
+  });
+
+  const isDev = !app.isPackaged && process.env.NODE_ENV === 'development';
+  const indexPath = path.join(__dirname, '../dist/index.html');
+
+  if (isDev) {
+    mainWindow.loadURL('http://localhost:5173').catch(() => {
+      mainWindow.loadFile(indexPath);
+    });
+  } else {
+    mainWindow.loadFile(indexPath);
+  }
+
+  // DevTools shortcut (F12 or Ctrl+Shift+I)
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
+      mainWindow.webContents.toggleDevTools();
+      event.preventDefault();
+    }
+  });
+
+  // Error logging
+  const logDir = app.getPath('userData');
+  const crashLog = path.join(logDir, 'app.log');
+  const appendLog = (msg) => {
+    try {
+      fs.appendFileSync(crashLog, `[${new Date().toISOString()}] ${msg}\n`);
+    } catch (e) {}
+  };
+
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    appendLog(`Failed to load: ${errorCode} ${errorDescription} (${validatedURL})`);
+    mainWindow.loadFile(indexPath);
+  });
+
+  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    if (level >= 2) {
+      appendLog(`[Console Level ${level}] ${message} (${sourceId}:${line})`);
+    }
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.setMenuBarVisibility(false);
+    mainWindow.show();
+  });
+
+  mainWindow.on('focus', () => {
+    checkAndSyncFromDisk(false);
+  });
+
+  mainWindow.on('maximize', () => {
+    mainWindow.webContents.invalidate();
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow.webContents.invalidate();
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+// IPC Handlers for Data Sync Folder (Vault)
+ipcMain.handle('get-data-dir', async () => {
+  return getConfiguredDataDir() || '';
+});
+
+ipcMain.handle('get-data-dir-status', async () => {
+  const dir = getConfiguredDataDir();
+  return { configured: Boolean(dir), dataDir: dir };
+});
+
+ipcMain.handle('choose-data-dir', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Open Existing Min Tasker Data Folder',
+    properties: ['openDirectory', 'createDirectory']
+  });
+
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return null;
+  }
+
+  const selectedDir = result.filePaths[0];
+  setDataDir(selectedDir);
+  listFileMap.clear();
+  lastSyncedSignature = '';
+  setupFolderWatcher();
+  return selectedDir;
+});
+
+ipcMain.handle('create-data-dir', async (_event, folderName) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose Where to Create New Data Folder',
+    properties: ['openDirectory', 'createDirectory']
+  });
+
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return null;
+  }
+
+  const parentDir = result.filePaths[0];
+  const safeName = sanitizeFileName(folderName || 'Min-Tasker Data');
+  const newDir = path.join(parentDir, safeName);
+
+  try {
+    if (!fs.existsSync(newDir)) {
+      fs.mkdirSync(newDir, { recursive: true });
+    }
+    setDataDir(newDir);
+    listFileMap.clear();
+    lastSyncedSignature = '';
+    setupFolderWatcher();
+    return newDir;
+  } catch (err) {
+    console.error('Error creating new data folder:', err);
+    return null;
+  }
+});
+
+ipcMain.handle('open-data-dir', async () => {
+  const currentDir = getConfiguredDataDir();
+  if (currentDir && fs.existsSync(currentDir)) {
+    shell.openPath(currentDir);
+  }
+  return true;
+});
+
+ipcMain.handle('load-local-data', async () => {
+  const currentDir = getConfiguredDataDir();
+  if (!currentDir) return null;
+  return loadFolderData(currentDir);
+});
+
+ipcMain.handle('save-local-data', async (event, data) => {
+  const currentDir = getConfiguredDataDir();
+  if (!currentDir) return false;
+  return saveFolderData(currentDir, data);
+});
+
+// App version & Auto-Updater IPC
+function sendUpdateStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-status', payload);
+  }
+}
+
+function setupAutoUpdater() {
+  if (!autoUpdater || !app.isPackaged) return;
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ status: 'checking' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({ status: 'available', version: info?.version || '' });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    sendUpdateStatus({ status: 'not-available', version: info?.version || app.getVersion() });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdateStatus({
+      status: 'downloading',
+      percent: Math.round(progress?.percent || 0),
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({ status: 'downloaded', version: info?.version || '' });
+  });
+
+  autoUpdater.on('error', (err) => {
+    sendUpdateStatus({ status: 'error', message: err?.message || 'Update check failed' });
+  });
+
+  // Silent background check 4 seconds after launch
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 4000);
+}
+
+ipcMain.handle('get-app-version', async () => {
+  return app.getVersion();
+});
+
+ipcMain.handle('check-for-updates', async () => {
+  if (!autoUpdater || !app.isPackaged) {
+    return { status: 'dev', version: app.getVersion() };
+  }
+  if (process.platform === 'linux' && !process.env.APPIMAGE) {
+    return { status: 'unsupported', message: 'Use AppImage on Linux for auto-update' };
+  }
+  const updateConfigPath = path.join(process.resourcesPath || '', 'app-update.yml');
+  if (!fs.existsSync(updateConfigPath)) {
+    return { status: 'unconfigured', message: 'Build via GitHub Actions to enable auto-update' };
+  }
+  try {
+    const result = await autoUpdater.checkForUpdates();
+    if (!result) {
+      return { status: 'not-available', version: app.getVersion() };
+    }
+    return { status: 'checking' };
+  } catch (err) {
+    return { status: 'error', message: err?.message || 'Update check failed' };
+  }
+});
+
+ipcMain.handle('quit-and-install-update', async () => {
+  if (autoUpdater && app.isPackaged) {
+    autoUpdater.quitAndInstall(false, true);
+  }
+  return true;
+});
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  createWindow();
+  setupFolderWatcher();
+  setupAutoUpdater();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('will-quit', () => {
+  if (folderWatcher) {
+    try {
+      folderWatcher.close();
+    } catch (e) {}
+  }
+  if (folderPollInterval) {
+    clearInterval(folderPollInterval);
+    folderPollInterval = null;
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

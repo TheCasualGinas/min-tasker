@@ -1,0 +1,138 @@
+import { Task, TaskList } from '../types';
+
+declare global {
+  interface Window {
+    electronAPI?: {
+      platform: string;
+      isElectron: boolean;
+      getDataDir: () => Promise<string>;
+      getDataDirStatus?: () => Promise<{ configured: boolean; dataDir: string | null }>;
+      chooseDataDir: () => Promise<string | null>;
+      createDataDir?: (folderName?: string) => Promise<string | null>;
+      openDataDir: () => Promise<boolean>;
+      loadLocalData: () => Promise<{ tasks: Task[]; lists: TaskList[] } | null>;
+      saveLocalData: (data: { tasks: Task[]; lists: TaskList[] }) => Promise<boolean>;
+      onSyncDataUpdated?: (callback: (data: { tasks: Task[]; lists: TaskList[] }) => void) => () => void;
+      getAppVersion?: () => Promise<string>;
+      checkForUpdates?: () => Promise<{ status: string; version?: string; message?: string }>;
+      quitAndInstallUpdate?: () => Promise<boolean>;
+      onUpdateStatus?: (
+        callback: (payload: { status: string; version?: string; percent?: number; message?: string }) => void
+      ) => () => void;
+    };
+  }
+}
+
+const STORAGE_KEY_TASKS = 'mintasker_tasks_v1';
+const STORAGE_KEY_LISTS = 'mintasker_lists_v1';
+
+export const INITIAL_LISTS: TaskList[] = [
+  { id: 'list-work', name: 'Work', description: 'Work Objectives:\n• Launch Min Tasker portable\n• Multi-device sync configuration\n• Daily focus stream' },
+  { id: 'list-personal', name: 'Personal', description: 'Personal projects and life tasks.' },
+];
+
+export const INITIAL_TASKS: Task[] = [
+  {
+    id: 't-1',
+    title: 'Architecture & Design System',
+    completed: false,
+    listId: 'list-work',
+    notes: 'Design Specs:\n• Clean flat lines\n• Indented nested box\n• Pure black canvas',
+    subtasks: [
+      { id: 'st-1-1', title: 'Shift + Enter subtask shortcut', completed: false, listId: 'list-work', notes: '', subtasks: [], createdAt: new Date().toISOString() },
+      { id: 'st-1-2', title: 'Collapsible side panels', completed: true, listId: 'list-work', notes: '', subtasks: [], createdAt: new Date().toISOString() },
+      { id: 'st-1-3', title: 'Indented nested tasks box', completed: false, listId: 'list-work', notes: '', subtasks: [], createdAt: new Date().toISOString() }
+    ],
+    createdAt: new Date().toISOString()
+  },
+  {
+    id: 't-2',
+    title: 'Review user specifications',
+    completed: false,
+    listId: 'list-work',
+    notes: '',
+    subtasks: [],
+    createdAt: new Date(Date.now() - 3600000).toISOString()
+  }
+];
+
+export function normalizeTask(t: any, defaultListId?: string): Task {
+  const id = t?.id ? String(t.id) : `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const validListId = typeof defaultListId === 'string' ? defaultListId : 'list-work';
+  const listId = t?.listId ? String(t.listId) : validListId;
+  return {
+    id,
+    title: typeof t?.title === 'string' ? t.title : '',
+    completed: Boolean(t?.completed),
+    listId,
+    notes: typeof t?.notes === 'string' ? t.notes : '',
+    subtasks: Array.isArray(t?.subtasks)
+      ? t.subtasks.map((st: any) => normalizeTask(st, listId))
+      : [],
+    createdAt: t?.createdAt || new Date().toISOString(),
+  };
+}
+
+export function normalizeList(l: any): TaskList {
+  return {
+    id: l?.id ? String(l.id) : `list-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: typeof l?.name === 'string' && l.name.trim() ? l.name : 'List',
+    description: typeof l?.description === 'string' ? l.description : '',
+  };
+}
+
+export function loadTasks(): Task[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_TASKS);
+    if (!raw) return INITIAL_TASKS.map((t) => normalizeTask(t));
+    const parsed = JSON.parse(raw);
+    const array = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.tasks) ? parsed.tasks : INITIAL_TASKS);
+    return array.filter(Boolean).map((t: any) => normalizeTask(t));
+  } catch (err) {
+    console.error('Failed to load tasks', err);
+    return INITIAL_TASKS.map((t) => normalizeTask(t));
+  }
+}
+
+export function saveTasks(tasks: Task[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_TASKS, JSON.stringify(tasks));
+  } catch (err) {
+    console.error('Failed to save tasks', err);
+  }
+}
+
+export function loadLists(): TaskList[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_LISTS);
+    if (!raw) return INITIAL_LISTS.map(normalizeList);
+    const parsed = JSON.parse(raw);
+    const array = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.lists) ? parsed.lists : INITIAL_LISTS);
+    const normalized = array.filter(Boolean).map(normalizeList);
+    return normalized.length > 0 ? normalized : INITIAL_LISTS.map(normalizeList);
+  } catch (err) {
+    console.error('Failed to load lists', err);
+    return INITIAL_LISTS.map(normalizeList);
+  }
+}
+
+export function saveLists(lists: TaskList[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_LISTS, JSON.stringify(lists));
+  } catch (err) {
+    console.error('Failed to save lists', err);
+  }
+}
+
+// Write tasks directly to the user's specific data folder
+export async function persistToDisk(tasks: Task[], lists: TaskList[]) {
+  saveTasks(tasks);
+  saveLists(lists);
+  if (window.electronAPI?.saveLocalData) {
+    try {
+      await window.electronAPI.saveLocalData({ tasks, lists });
+    } catch (err) {
+      console.error('Error persisting data to disk folder:', err);
+    }
+  }
+}

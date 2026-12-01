@@ -1,0 +1,148 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  :root {
+    color-scheme: dark;
+  }
+
+  html, body, #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #000000;
+    color: #D4D4D4;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    letter-spacing: -0.005em;
+    word-spacing: 0.08em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  input, textarea {
+    spellcheck: false;
+  }
+
+  /* Thin minimal line scrollbar - hidden by default, visible only while actively scrolling */
+  ::-webkit-scrollbar {
+    width: 3px;
+    height: 3px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 9999px;
+  }
+  .is-scrolling::-webkit-scrollbar-thumb,
+  body.is-scrolling *::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.28);
+  }
+  .is-scrolling::-webkit-scrollbar-thumb:hover,
+  body.is-scrolling *::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.55);
+  }
+}
+
+/* Bright flat lines */
+.flat-panel {
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Smooth GPU-friendly animations without layout-breaking transforms on root */
+@keyframes appFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes listSwitch {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.995);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes checkPop {
+  0% {
+    transform: scale(0.85);
+  }
+  50% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-app-in {
+  animation: appFadeIn 0.3s ease-out forwards;
+}
+
+.animate-list-switch {
+  animation: listSwitch 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-check-pop {
+  animation: checkPop 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Silky smooth accordion expansion for subtasks */
+.accordion-wrapper {
+  display: grid;
+  transition: grid-template-rows 480ms cubic-bezier(0.28, 1, 0.45, 1),
+              opacity 450ms cubic-bezier(0.28, 1, 0.45, 1),
+              padding 480ms cubic-bezier(0.28, 1, 0.45, 1);
+}
+
+.accordion-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+  transition: grid-template-rows 500ms cubic-bezier(0.28, 1, 0.45, 1),
+              opacity 460ms cubic-bezier(0.28, 1, 0.45, 1),
+              padding 500ms cubic-bezier(0.28, 1, 0.45, 1);
+}
+
+.accordion-closed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  transition: grid-template-rows 420ms cubic-bezier(0.25, 1, 0.5, 1),
+              opacity 340ms cubic-bezier(0.25, 1, 0.5, 1),
+              padding 420ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+.accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}

@@ -1,0 +1,1300 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Folder, FolderOpen, FolderPlus, ExternalLink } from 'lucide-react';
+import { TitleBar } from './components/TitleBar';
+import { SidebarLists } from './components/SidebarLists';
+import { CenterTaskView } from './components/CenterTaskView';
+import { QuickAddBar } from './components/QuickAddBar';
+import { RightNotesView } from './components/RightNotesView';
+import { VaultSetupView } from './components/VaultSetupView';
+import { Task, TaskList, SubTask } from './types';
+import { loadTasks, loadLists, saveTasks, saveLists, persistToDisk, normalizeTask, normalizeList } from './utils/storage';
+import {
+  findTaskById,
+  findTaskPath,
+  updateTaskInTree,
+  deleteTaskInTree,
+  addSubtaskInTree,
+  reorderTasksInTree,
+  createEmptyTask,
+} from './utils/taskTree';
+
+// Minimalist clock displayed in Focus Mode (Hour & Minutes only, font-sans)
+// Permanently anchored at the window's top-left corner
+const FocusClock: React.FC = () => {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const hours = String(now.getHours()).padStart(2, '0');
+  const minutes = String(now.getMinutes()).padStart(2, '0');
+
+  return (
+    <div className="absolute top-3 sm:top-4 left-4 sm:left-6 select-none pointer-events-none z-30 animate-app-in">
+      <div className="font-sans font-light tabular-nums tracking-[0.16em] text-white/35 text-xl sm:text-2xl">
+        {hours}:{minutes}
+      </div>
+    </div>
+  );
+};
+
+// Stealth bottom-left controls: Folder switcher icon above Version text (hidden by default, visible on hover)
+interface BottomLeftCornerControlsProps {
+  currentDataDir: string;
+  onOpenExistingFolder: () => Promise<void>;
+  onCreateNewFolder: (folderName: string) => Promise<void>;
+}
+
+const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
+  currentDataDir,
+  onOpenExistingFolder,
+  onCreateNewFolder,
+}) => {
+  const [version, setVersion] = useState<string>('1.0.1');
+  const [updateState, setUpdateState] = useState<{
+    status: string;
+    version?: string;
+    percent?: number;
+  }>({ status: 'idle' });
+  const [isFolderMenuOpen, setIsFolderMenuOpen] = useState(false);
+  const [isCreatingNew, setIsCreatingNew] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('Min-Tasker Data');
+  const resetTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (window.electronAPI?.getAppVersion) {
+      window.electronAPI.getAppVersion().then((v) => {
+        if (v) setVersion(v);
+      });
+    }
+
+    let unsubscribe: (() => void) | undefined;
+    if (window.electronAPI?.onUpdateStatus) {
+      unsubscribe = window.electronAPI.onUpdateStatus((payload) => {
+        setUpdateState(payload);
+        if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+        if (payload.status === 'not-available' || payload.status === 'error') {
+          resetTimerRef.current = setTimeout(() => {
+            setUpdateState({ status: 'idle' });
+          }, 3000);
+        }
+      });
+    }
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
+
+  // Close folder popover when clicking outside
+  useEffect(() => {
+    if (!isFolderMenuOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsFolderMenuOpen(false);
+        setIsCreatingNew(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutsideClick);
+    return () => window.removeEventListener('mousedown', handleOutsideClick);
+  }, [isFolderMenuOpen]);
+
+  const handleVersionClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (updateState.status === 'downloaded') {
+      window.electronAPI?.quitAndInstallUpdate?.();
+      return;
+    }
+    if (updateState.status === 'checking' || updateState.status === 'downloading') return;
+    setUpdateState({ status: 'checking' });
+
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = setTimeout(() => {
+      setUpdateState((prev) => (prev.status === 'checking' ? { status: 'idle' } : prev));
+    }, 10000);
+
+    window.electronAPI?.checkForUpdates?.().then((res) => {
+      if (res && res.status !== 'checking') {
+        setUpdateState({ status: res.status === 'dev' ? 'not-available' : res.status });
+        if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = setTimeout(() => {
+          setUpdateState({ status: 'idle' });
+        }, 3000);
+      }
+    });
+  };
+
+  let label = `v${version}`;
+  if (updateState.status === 'checking') {
+    label = `v${version} · Checking...`;
+  } else if (updateState.status === 'downloading') {
+    label = `v${version} · Updating ${updateState.percent ?? 0}%`;
+  } else if (updateState.status === 'downloaded') {
+    label = `v${version} · Update v${updateState.version || 'ready'}`;
+  } else if (updateState.status === 'not-available') {
+    label = `v${version} · Up to date`;
+  } else if (updateState.status === 'unsupported') {
+    label = `v${version} · Use AppImage`;
+  } else if (updateState.status === 'unconfigured') {
+    label = `v${version} · Local build`;
+  } else if (updateState.status === 'error') {
+    label = `v${version} · Offline`;
+  }
+
+  const isUpdateReady = updateState.status === 'downloaded';
+  const folderBaseName = currentDataDir ? currentDataDir.split(/[\\/]/).filter(Boolean).pop() || currentDataDir : 'Data folder';
+
+  return (
+    <div
+      ref={containerRef}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className="fixed bottom-1.5 left-2.5 z-40 p-2 select-none group/corner"
+    >
+      {/* Compact Vault Switcher Popover */}
+      {isFolderMenuOpen && window.electronAPI?.isElectron && (
+        <div className="absolute bottom-full left-2 mb-1.5 w-[225px] flat-panel rounded-2xl p-2 flex flex-col gap-1 animate-app-in">
+          <div
+            title={currentDataDir}
+            className="px-2.5 py-1.5 border-b border-white/10 text-[10px] font-mono text-white/40 truncate"
+          >
+            {folderBaseName}
+          </div>
+
+          <button
+            type="button"
+            onClick={async () => {
+              setIsFolderMenuOpen(false);
+              setIsCreatingNew(false);
+              await onOpenExistingFolder();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs text-white/70 hover:text-white hover:bg-white/[0.06] transition-colors text-left"
+          >
+            <FolderOpen className="w-3.5 h-3.5 shrink-0 text-white/50" />
+            <span>Change data folder...</span>
+          </button>
+
+          {!isCreatingNew ? (
+            <button
+              type="button"
+              onClick={() => {
+                setNewFolderName('Min-Tasker Data');
+                setIsCreatingNew(true);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs text-white/70 hover:text-white hover:bg-white/[0.06] transition-colors text-left"
+            >
+              <FolderPlus className="w-3.5 h-3.5 shrink-0 text-white/50" />
+              <span>Create new folder...</span>
+            </button>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const name = newFolderName.trim() || 'Min-Tasker Data';
+                setIsFolderMenuOpen(false);
+                setIsCreatingNew(false);
+                await onCreateNewFolder(name);
+              }}
+              className="px-2 py-1.5 flex flex-col gap-1.5"
+            >
+              <input
+                type="text"
+                autoFocus
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setIsCreatingNew(false);
+                  }
+                }}
+                placeholder="Min-Tasker Data"
+                className="w-full bg-black border border-white/25 focus:border-white/60 rounded-lg px-2 py-1 text-xs text-white placeholder-white/25 focus:outline-none"
+              />
+              <div className="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingNew(false)}
+                  className="px-2 py-0.5 text-[11px] text-white/40 hover:text-white transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-2.5 py-0.5 rounded-md bg-white text-black text-[11px] font-medium hover:bg-white/85 transition-colors"
+                >
+                  Create
+                </button>
+              </div>
+            </form>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsFolderMenuOpen(false);
+              window.electronAPI?.openDataDir?.();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs text-white/50 hover:text-white hover:bg-white/[0.06] transition-colors text-left"
+          >
+            <ExternalLink className="w-3.5 h-3.5 shrink-0 text-white/40" />
+            <span>Open in Explorer</span>
+          </button>
+        </div>
+      )}
+
+      {/* Stacked Folder icon (above) + Version label (below) */}
+      <div className="flex flex-col items-start gap-1">
+        {window.electronAPI?.isElectron && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsFolderMenuOpen((prev) => !prev);
+              setIsCreatingNew(false);
+            }}
+            title={`Data folder: ${currentDataDir || 'Not set'}\nClick to change or create folder`}
+            className={`p-0.5 transition-all duration-300 cursor-pointer ${
+              isFolderMenuOpen
+                ? 'opacity-100 text-white'
+                : 'opacity-0 group-hover/corner:opacity-100 text-white/35 hover:text-white/80'
+            }`}
+          >
+            <Folder className="w-3.5 h-3.5" strokeWidth={1.7} />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={handleVersionClick}
+          title={isUpdateReady ? 'Click to restart and install update' : 'Click to check for updates'}
+          className={`font-mono text-[11px] tracking-wider transition-all duration-300 cursor-pointer leading-none ${
+            isUpdateReady || isFolderMenuOpen
+              ? 'opacity-75 group-hover/corner:opacity-100 text-white/80 hover:text-white'
+              : 'opacity-0 group-hover/corner:opacity-100 text-white/35 hover:text-white/75'
+          }`}
+        >
+          {label}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+type PanelSlot = 'tasks' | 'notes' | 'lists';
+
+interface HistorySnapshot {
+  tasks: Task[];
+  lists: TaskList[];
+  selectedTaskId: string | null;
+  activeListId: string;
+}
+
+export const App: React.FC = () => {
+  const [tasks, setTasks] = useState<Task[]>(() => loadTasks());
+  const [lists, setLists] = useState<TaskList[]>(() => loadLists());
+  const [activeListId, setActiveListId] = useState<string>(() => {
+    const loaded = loadLists();
+    return loaded.length > 0 ? loaded[0].id : '';
+  });
+
+  // Undo / Redo history stacks
+  const [past, setPast] = useState<HistorySnapshot[]>([]);
+  const [future, setFuture] = useState<HistorySnapshot[]>([]);
+
+  const tasksRef = useRef<Task[]>(tasks);
+  tasksRef.current = tasks;
+
+  const listsRef = useRef<TaskList[]>(lists);
+  listsRef.current = lists;
+
+  const activeListIdRef = useRef<string>(activeListId);
+  activeListIdRef.current = activeListId;
+
+  // Selected task (null means viewing active list description or drilled task)
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Drill-down path (infinite task hierarchy: stack of task IDs)
+  const [drillDownPath, setDrillDownPath] = useState<string[]>([]);
+  const drillDownPathRef = useRef<string[]>(drillDownPath);
+  drillDownPathRef.current = drillDownPath;
+
+  // 3-Panel Swapping Carousel
+  const [centerPanel, setCenterPanel] = useState<PanelSlot>('tasks');
+  const [leftPanel, setLeftPanel] = useState<PanelSlot>('lists');
+  const [rightPanel, setRightPanel] = useState<PanelSlot>('notes');
+
+  const swapLeftWithCenter = () => {
+    setCenterPanel(leftPanel);
+    setLeftPanel(centerPanel);
+  };
+
+  const swapRightWithCenter = () => {
+    setCenterPanel(rightPanel);
+    setRightPanel(centerPanel);
+  };
+
+  // Collapsible panels
+  const [isLeftOpen, setIsLeftOpen] = useState(true);
+  const [isRightOpen, setIsRightOpen] = useState(true);
+
+  // Focus Mode
+  const [isFocusMode, setIsFocusMode] = useState(false);
+  const lastKeyRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
+
+  // Refs to avoid stale closures in global listeners
+  const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
+  selectedTaskIdRef.current = selectedTaskId;
+
+  const isFocusModeRef = useRef(isFocusMode);
+  isFocusModeRef.current = isFocusMode;
+
+  const takeSnapshot = () => {
+    const snap: HistorySnapshot = {
+      tasks: JSON.parse(JSON.stringify(tasksRef.current)),
+      lists: JSON.parse(JSON.stringify(listsRef.current)),
+      selectedTaskId: selectedTaskIdRef.current,
+      activeListId: activeListIdRef.current,
+    };
+    setPast((prev) => [...prev.slice(-49), snap]);
+    setFuture([]);
+  };
+
+  const handleUndo = () => {
+    setPast((prevPast) => {
+      if (prevPast.length === 0) return prevPast;
+      const previous = prevPast[prevPast.length - 1];
+      const newPast = prevPast.slice(0, -1);
+
+      const currentSnap: HistorySnapshot = {
+        tasks: JSON.parse(JSON.stringify(tasksRef.current)),
+        lists: JSON.parse(JSON.stringify(listsRef.current)),
+        selectedTaskId: selectedTaskIdRef.current,
+        activeListId: activeListIdRef.current,
+      };
+
+      setFuture((prevFuture) => [currentSnap, ...prevFuture.slice(0, 49)]);
+
+      setTasks(previous.tasks);
+      setLists(previous.lists);
+      setSelectedTaskId(previous.selectedTaskId);
+      if (previous.activeListId) {
+        setActiveListId(previous.activeListId);
+      }
+      return newPast;
+    });
+  };
+
+  const handleRedo = () => {
+    setFuture((prevFuture) => {
+      if (prevFuture.length === 0) return prevFuture;
+      const next = prevFuture[0];
+      const newFuture = prevFuture.slice(1);
+
+      const currentSnap: HistorySnapshot = {
+        tasks: JSON.parse(JSON.stringify(tasksRef.current)),
+        lists: JSON.parse(JSON.stringify(listsRef.current)),
+        selectedTaskId: selectedTaskIdRef.current,
+        activeListId: activeListIdRef.current,
+      };
+
+      setPast((prevPast) => [...prevPast.slice(-49), currentSnap]);
+
+      setTasks(next.tasks);
+      setLists(next.lists);
+      setSelectedTaskId(next.selectedTaskId);
+      if (next.activeListId) {
+        setActiveListId(next.activeListId);
+      }
+      return newFuture;
+    });
+  };
+
+  // Vault / Data Folder setup state (Obsidian-style: asks once on first launch, remembers thereafter)
+  const [vaultStatus, setVaultStatus] = useState<'checking' | 'needs-setup' | 'ready'>(() =>
+    window.electronAPI?.getDataDirStatus ? 'checking' : 'ready'
+  );
+  const vaultStatusRef = useRef(vaultStatus);
+  vaultStatusRef.current = vaultStatus;
+  const [currentDataDir, setCurrentDataDir] = useState<string>('');
+
+  const isDiskHydratedRef = useRef<boolean>(!window.electronAPI?.loadLocalData);
+  const skipNextDiskWriteRef = useRef<boolean>(false);
+
+  const applyDiskData = (diskData: { tasks: Task[]; lists: TaskList[] }, keepCurrentList = true) => {
+    const normalizedLists = Array.isArray(diskData.lists)
+      ? diskData.lists.filter(Boolean).map(normalizeList)
+      : [];
+    const normalizedTasks = Array.isArray(diskData.tasks)
+      ? diskData.tasks.filter(Boolean).map((t) => normalizeTask(t))
+      : [];
+
+    skipNextDiskWriteRef.current = true;
+    saveTasks(normalizedTasks);
+    saveLists(normalizedLists);
+    setTasks(normalizedTasks);
+    if (normalizedLists.length > 0) {
+      setLists(normalizedLists);
+      const currentActive = activeListIdRef.current;
+      if (!keepCurrentList || !normalizedLists.some((l) => l.id === currentActive)) {
+        setActiveListId(normalizedLists[0].id);
+      }
+    }
+  };
+
+  const initializeFreshVaultState = () => {
+    const starterLists: TaskList[] = [{ id: 'list-general', name: 'general', description: '' }];
+    const starterTasks: Task[] = [];
+    skipNextDiskWriteRef.current = true;
+    setLists(starterLists);
+    setTasks(starterTasks);
+    setActiveListId(starterLists[0].id);
+    setSelectedTaskId(null);
+    setDrillDownPath([]);
+    setPast([]);
+    setFuture([]);
+    persistToDisk(starterTasks, starterLists);
+  };
+
+  const loadSelectedVault = async (selectedDir: string, createFreshIfEmpty: boolean) => {
+    setCurrentDataDir(selectedDir);
+    setPast([]);
+    setFuture([]);
+    setSelectedTaskId(null);
+    setDrillDownPath([]);
+
+    if (window.electronAPI?.loadLocalData) {
+      const diskData = await window.electronAPI.loadLocalData();
+      isDiskHydratedRef.current = true;
+      if (diskData && Array.isArray(diskData.lists) && diskData.lists.length > 0) {
+        applyDiskData(diskData, false);
+      } else if (createFreshIfEmpty) {
+        initializeFreshVaultState();
+      } else {
+        persistToDisk(tasksRef.current, listsRef.current);
+      }
+    }
+    setVaultStatus('ready');
+  };
+
+  // On mount: check if a data folder (Vault) is already configured; if so, load it automatically
+  useEffect(() => {
+    let mounted = true;
+    if (window.electronAPI?.getDataDirStatus) {
+      window.electronAPI.getDataDirStatus().then(async (status) => {
+        if (!mounted) return;
+        if (!status?.configured || !status.dataDir) {
+          isDiskHydratedRef.current = false;
+          setVaultStatus('needs-setup');
+          return;
+        }
+        setCurrentDataDir(status.dataDir);
+        const diskData = await window.electronAPI?.loadLocalData?.();
+        if (!mounted) return;
+        isDiskHydratedRef.current = true;
+        if (diskData && Array.isArray(diskData.lists) && diskData.lists.length > 0) {
+          applyDiskData(diskData, false);
+        } else {
+          initializeFreshVaultState();
+        }
+        setVaultStatus('ready');
+      });
+    } else if (window.electronAPI?.loadLocalData) {
+      window.electronAPI.loadLocalData().then((diskData) => {
+        if (!mounted) return;
+        isDiskHydratedRef.current = true;
+        if (diskData && Array.isArray(diskData.lists) && diskData.lists.length > 0) {
+          applyDiskData(diskData, false);
+        } else {
+          persistToDisk(tasksRef.current, listsRef.current);
+        }
+      });
+    }
+
+    // Live auto-reload when files are dropped into sync folder or synced via Syncthing
+    let unsubscribe: (() => void) | undefined;
+    if (window.electronAPI?.onSyncDataUpdated) {
+      unsubscribe = window.electronAPI.onSyncDataUpdated((diskData) => {
+        if (!mounted || !diskData) return;
+        applyDiskData(diskData, true);
+      });
+    }
+
+    return () => {
+      mounted = false;
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
+
+  // Ensure activeList always points to a valid list
+  useEffect(() => {
+    if (lists.length > 0 && !lists.some((l) => l.id === activeListId)) {
+      setActiveListId(lists[0].id);
+    }
+  }, [lists, activeListId]);
+
+  // Sync to disk folder and localStorage whenever tasks or lists change
+  useEffect(() => {
+    if (!isDiskHydratedRef.current) return;
+    if (skipNextDiskWriteRef.current) {
+      skipNextDiskWriteRef.current = false;
+      return;
+    }
+    persistToDisk(tasks, lists);
+  }, [tasks, lists]);
+
+  // Open an existing data folder (Vault) via OS picker
+  const handleOpenExistingFolder = async () => {
+    if (!window.electronAPI?.chooseDataDir) return;
+    const selectedDir = await window.electronAPI.chooseDataDir();
+    if (selectedDir) {
+      await loadSelectedVault(selectedDir, true);
+    }
+  };
+
+  // Create a brand new data folder (Vault)
+  const handleCreateNewFolder = async (folderName: string) => {
+    if (!window.electronAPI?.createDataDir) return;
+    const createdDir = await window.electronAPI.createDataDir(folderName);
+    if (createdDir) {
+      await loadSelectedVault(createdDir, true);
+    }
+  };
+
+  // Handler when TitleBar selects a different sync folder directly
+  const handleReloadFromDisk = async (selectedDir?: string) => {
+    const dir = selectedDir || (await window.electronAPI?.getDataDir?.()) || '';
+    if (dir) {
+      await loadSelectedVault(dir, true);
+    }
+  };
+
+  // Helper to exit focus mode and always restore both side panels
+  const exitFocusMode = () => {
+    setIsFocusMode(false);
+    setIsLeftOpen(true);
+    setIsRightOpen(true);
+  };
+
+  // Global Keyboard Shortcuts (Ctrl+T, Ctrl+L, Double Arrow Keys, ESC, Direct Typing)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (vaultStatusRef.current !== 'ready') return;
+      const target = e.target as HTMLElement;
+      const isInputFocused = ['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable;
+
+      // Ctrl + Z: Undo / Ctrl + Shift + Z or Ctrl + Y: Redo
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        const isEditingNonEmpty = isInputFocused && ((target as HTMLInputElement | HTMLTextAreaElement).value || '').length > 0;
+        if (!isEditingNonEmpty) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleRedo();
+          } else {
+            handleUndo();
+          }
+          return;
+        }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        const isEditingNonEmpty = isInputFocused && ((target as HTMLInputElement | HTMLTextAreaElement).value || '').length > 0;
+        if (!isEditingNonEmpty) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+      }
+
+      // Ctrl + T: Add new task
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        if (isFocusModeRef.current) exitFocusMode();
+        setSelectedTaskId(null);
+        window.dispatchEvent(new CustomEvent('mintasker:start-add-task'));
+        return;
+      }
+
+      // Ctrl + L: Add new list
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        if (isFocusModeRef.current) exitFocusMode();
+        setIsLeftOpen(true);
+        window.dispatchEvent(new CustomEvent('nexus:add-list'));
+        return;
+      }
+
+      // When not currently typing inside an input/textarea
+      if (!isInputFocused) {
+        // Shift + Enter: When a task is selected, open inline subtask creation for it
+        if (e.shiftKey && e.key === 'Enter') {
+          if (selectedTaskIdRef.current) {
+            e.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('mintasker:add-subtask-to-selected', {
+                detail: { taskId: selectedTaskIdRef.current },
+              })
+            );
+            return;
+          }
+        }
+
+        // Escape: if in focus mode, exit focus mode only.
+        // If not in focus mode and task selected, deselect task.
+        // If not in focus mode and drilled down, navigate back up one level.
+        if (e.key === 'Escape') {
+          if (isFocusModeRef.current) {
+            e.preventDefault();
+            exitFocusMode();
+            return;
+          }
+          if (selectedTaskIdRef.current) {
+            e.preventDefault();
+            setSelectedTaskId(null);
+            return;
+          }
+          if (drillDownPathRef.current.length > 0) {
+            e.preventDefault();
+            setDrillDownPath((prev) => prev.slice(0, -1));
+            return;
+          }
+        }
+
+        const now = Date.now();
+        const isDoubleTap = lastKeyRef.current.key === e.key && now - lastKeyRef.current.time < 380;
+
+        // Double-tap arrow keys
+        if (isDoubleTap) {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            setIsLeftOpen((prev) => !prev);
+            lastKeyRef.current = { key: '', time: 0 };
+            return;
+          }
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            setIsRightOpen((prev) => !prev);
+            lastKeyRef.current = { key: '', time: 0 };
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (isFocusModeRef.current) {
+              exitFocusMode();
+            } else {
+              setIsFocusMode(true);
+            }
+            lastKeyRef.current = { key: '', time: 0 };
+            return;
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (isFocusModeRef.current) {
+              exitFocusMode();
+              lastKeyRef.current = { key: '', time: 0 };
+              return;
+            }
+          }
+        }
+
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+          lastKeyRef.current = { key: e.key, time: now };
+          return;
+        }
+
+        // Direct typing routing
+        const isTypingChar = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+        if (isTypingChar) {
+          if (!selectedTaskIdRef.current) {
+            if (e.key !== ' ') {
+              e.preventDefault();
+              window.dispatchEvent(new CustomEvent('mintasker:type-add-task', { detail: { char: e.key } }));
+            }
+          } else {
+            e.preventDefault();
+            setIsRightOpen(true);
+            window.dispatchEvent(new CustomEvent('mintasker:type-note', { detail: { char: e.key } }));
+          }
+          return;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // Open notes panel when note icon is clicked on a task
+  useEffect(() => {
+    const handleOpenNotes = () => {
+      setIsRightOpen(true);
+    };
+    window.addEventListener('mintasker:open-notes', handleOpenNotes);
+    return () => window.removeEventListener('mintasker:open-notes', handleOpenNotes);
+  }, []);
+
+  // Auto-hide scrollbars: hidden by default, visible only while actively scrolling
+  useEffect(() => {
+    let scrollTimeout: NodeJS.Timeout | null = null;
+
+    const triggerScrolling = (target: HTMLElement | null) => {
+      if (target && target.classList) {
+        target.classList.add('is-scrolling');
+      }
+      document.body.classList.add('is-scrolling');
+
+      if (scrollTimeout) {
+        clearTimeout(scrollTimeout);
+      }
+      scrollTimeout = setTimeout(() => {
+        if (target && target.classList) {
+          target.classList.remove('is-scrolling');
+        }
+        document.body.classList.remove('is-scrolling');
+        scrollTimeout = null;
+      }, 700);
+    };
+
+    const handleScroll = (e: Event) => {
+      triggerScrolling(e.target as HTMLElement | null);
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      triggerScrolling(e.target as HTMLElement | null);
+    };
+
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
+    window.addEventListener('wheel', handleWheel, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll, { capture: true });
+      window.removeEventListener('wheel', handleWheel, { capture: true });
+      if (scrollTimeout) clearTimeout(scrollTimeout);
+    };
+  }, []);
+
+  // Clicking on blank space deselects task
+  const handleGlobalClick = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement;
+
+    const isInsideTask = !!target.closest('.task-item-row');
+    const isInsideNotes = !!target.closest('.notes-panel-area');
+    const isInteractive = !!target.closest('button, input, textarea, a, [draggable="true"]');
+
+    if (!isInsideTask && !isInsideNotes && !isInteractive) {
+      if (selectedTaskIdRef.current) {
+        setSelectedTaskId(null);
+      }
+    }
+  };
+
+  // Double-clicking interactions:
+  // - double click blank ở giữa thì vào focus mode
+  // - double click ở bên nào thì side panel bên đó đóng và mở lại
+  const handleGlobalDoubleClick = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement;
+
+    // Do nothing if double clicking on interactive inputs, textareas, buttons, or task rows
+    if (target.closest('input, textarea, button, a, .task-item-row')) {
+      return;
+    }
+
+    const windowWidth = window.innerWidth;
+    const isLeftZone = !!target.closest('.sidebar-lists-area') || e.clientX < windowWidth * 0.28;
+    const isRightZone = !!target.closest('.notes-panel-area') || e.clientX > windowWidth * 0.72;
+
+    // Double-click on left side: toggle left panel
+    if (isLeftZone) {
+      if (isFocusModeRef.current) {
+        exitFocusMode();
+      }
+      setIsLeftOpen((prev) => !prev);
+      return;
+    }
+
+    // Double-click on right side: toggle right panel
+    if (isRightZone) {
+      if (isFocusModeRef.current) {
+        exitFocusMode();
+      }
+      setIsRightOpen((prev) => !prev);
+      return;
+    }
+
+    // Double-click blank in the middle: toggle focus mode!
+    if (isFocusModeRef.current) {
+      exitFocusMode();
+    } else {
+      setIsFocusMode(true);
+    }
+  };
+
+  // Active list name
+  const activeList = lists.find((l) => l.id === activeListId);
+  const activeListName = activeList ? activeList.name : 'Tasks';
+
+  // Resolved Task objects for drillDownPath
+  const drillDownTasks: Task[] = drillDownPath
+    .map((id) => findTaskById(tasks, id))
+    .filter((t): t is Task => t !== null);
+
+  const currentParentTask = drillDownTasks.length > 0
+    ? drillDownTasks[drillDownTasks.length - 1]
+    : null;
+
+  // Cleanup drillDownPath if a parent task was deleted
+  useEffect(() => {
+    if (drillDownPath.length > 0) {
+      const validIds = drillDownPath.filter((id) => findTaskById(tasks, id) !== null);
+      if (validIds.length !== drillDownPath.length) {
+        setDrillDownPath(validIds);
+      }
+    }
+  }, [tasks, drillDownPath]);
+
+  // Tasks in current center scope:
+  // If drilled down: currentParentTask's subtasks.
+  // If at root: tasks of activeListId.
+  const currentScopeTasks = currentParentTask
+    ? (currentParentTask.subtasks || [])
+    : tasks.filter((t) => t.listId === activeListId);
+
+  // Selected task for notes:
+  // If a specific task is selected (clicked): that task.
+  // If no task is selected, but drilled down into a task: that drilled task (e.g. Âm nhạc).
+  // If at root list and nothing selected: null (shows active list note, e.g. Lộ trình).
+  const selectedTask = selectedTaskId
+    ? findTaskById(tasks, selectedTaskId) || null
+    : currentParentTask;
+
+  // Handlers with Undo/Redo Snapshots
+  const lastNoteSnapshotRef = useRef<number>(0);
+
+  const handleToggleTaskComplete = (taskId: string) => {
+    takeSnapshot();
+    setTasks((prev) =>
+      updateTaskInTree(prev, taskId, (t) => ({ ...t, completed: !t.completed }))
+    );
+  };
+
+  // Requirement: Task mới sẽ luôn ở dưới task cũ (appended to bottom)
+  const handleAddTask = (title: string, addSubtaskImmediately = false) => {
+    takeSnapshot();
+    if (currentParentTask) {
+      const newSubtask = createEmptyTask(title, activeListId);
+      setTasks((prev) => addSubtaskInTree(prev, currentParentTask.id, newSubtask));
+      if (addSubtaskImmediately) {
+        setSelectedTaskId(newSubtask.id);
+        setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('mintasker:add-subtask-to-selected', {
+              detail: { taskId: newSubtask.id },
+            })
+          );
+        }, 40);
+      }
+      return;
+    }
+
+    let targetListId = activeListId;
+    if (!targetListId && lists.length === 0) {
+      const defaultList: TaskList = { id: `list-${Date.now()}`, name: 'My List' };
+      setLists([defaultList]);
+      targetListId = defaultList.id;
+      setActiveListId(defaultList.id);
+    }
+
+    const newTask = createEmptyTask(title, targetListId);
+    setTasks((prev) => [...prev, newTask]);
+
+    if (addSubtaskImmediately) {
+      setSelectedTaskId(newTask.id);
+      setTimeout(() => {
+        window.dispatchEvent(
+          new CustomEvent('mintasker:add-subtask-to-selected', {
+            detail: { taskId: newTask.id },
+          })
+        );
+      }, 40);
+    }
+  };
+
+  const handleAddSubtask = (
+    parentTaskId: string,
+    title: string,
+    openChildImmediately = false
+  ) => {
+    takeSnapshot();
+    const newSubtask = createEmptyTask(title, activeListId);
+    setTasks((prev) => addSubtaskInTree(prev, parentTaskId, newSubtask));
+
+    if (openChildImmediately) {
+      setSelectedTaskId(newSubtask.id);
+      setTimeout(() => {
+        window.dispatchEvent(
+          new CustomEvent('mintasker:add-subtask-to-selected', {
+            detail: { taskId: newSubtask.id },
+          })
+        );
+      }, 50);
+    }
+  };
+
+  const handleRenameTask = (taskId: string, newTitle: string) => {
+    takeSnapshot();
+    setTasks((prev) =>
+      updateTaskInTree(prev, taskId, (t) => ({ ...t, title: newTitle }))
+    );
+  };
+
+  const handleUpdateNotes = (notes: string) => {
+    const now = Date.now();
+    if (now - lastNoteSnapshotRef.current > 1200) {
+      takeSnapshot();
+      lastNoteSnapshotRef.current = now;
+    }
+    if (selectedTaskId) {
+      setTasks((prev) =>
+        updateTaskInTree(prev, selectedTaskId, (t) => ({ ...t, notes }))
+      );
+    } else if (currentParentTask) {
+      setTasks((prev) =>
+        updateTaskInTree(prev, currentParentTask.id, (t) => ({ ...t, notes }))
+      );
+    } else if (activeList) {
+      handleUpdateListDescription(activeList.id, notes);
+    }
+  };
+
+  const handleDeleteTask = (taskId: string) => {
+    takeSnapshot();
+    setTasks((prev) => deleteTaskInTree(prev, taskId));
+    if (selectedTaskId === taskId) {
+      setSelectedTaskId(null);
+    }
+    if (drillDownPath.includes(taskId)) {
+      const idx = drillDownPath.indexOf(taskId);
+      setDrillDownPath(drillDownPath.slice(0, idx));
+    }
+  };
+
+  const handleSelectList = (listId: string) => {
+    setActiveListId(listId);
+    setDrillDownPath([]);
+    setSelectedTaskId(null);
+  };
+
+  const handleAddList = (name: string) => {
+    takeSnapshot();
+    const newList: TaskList = {
+      id: `list-${Date.now()}`,
+      name,
+    };
+    setLists((prev) => [...prev, newList]);
+    setActiveListId(newList.id);
+    setDrillDownPath([]);
+    setSelectedTaskId(null);
+  };
+
+  // Requirement: Khi xoá 1 list, vị trí sẽ tự động nhảy lên list bên trên list bị xoá
+  const handleDeleteList = (listId: string) => {
+    takeSnapshot();
+    const deletedIndex = lists.findIndex((l) => l.id === listId);
+    const remaining = lists.filter((l) => l.id !== listId);
+    setLists(remaining);
+    setTasks((prev) => prev.filter((t) => t.listId !== listId));
+    setDrillDownPath([]);
+    if (activeListId === listId) {
+      if (remaining.length > 0) {
+        const nextIndex = Math.max(0, deletedIndex - 1);
+        setActiveListId(remaining[nextIndex].id);
+      } else {
+        setActiveListId('');
+      }
+      setSelectedTaskId(null);
+    }
+  };
+
+  // Rename handlers
+  const handleRenameList = (listId: string, newName: string) => {
+    takeSnapshot();
+    setLists((prev) =>
+      prev.map((l) => (l.id === listId ? { ...l, name: newName } : l))
+    );
+  };
+
+  const handleUpdateListDescription = (listId: string, description: string) => {
+    const now = Date.now();
+    if (now - lastNoteSnapshotRef.current > 1200) {
+      takeSnapshot();
+      lastNoteSnapshotRef.current = now;
+    }
+    setLists((prev) =>
+      prev.map((l) => (l.id === listId ? { ...l, description } : l))
+    );
+  };
+
+  // Reorder handlers
+  const handleReorderLists = (fromIndex: number, toIndex: number) => {
+    takeSnapshot();
+    setLists((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  };
+
+  const handleReorderTasks = (fromIndex: number, toIndex: number) => {
+    takeSnapshot();
+    if (currentParentTask) {
+      setTasks((prev) => reorderTasksInTree(prev, currentParentTask.id, fromIndex, toIndex));
+    } else {
+      setTasks((prev) => {
+        const currentListId = activeListIdRef.current || activeListId;
+        const listTasks = prev.filter((t) => t.listId === currentListId);
+        if (fromIndex < 0 || fromIndex >= listTasks.length || toIndex < 0 || toIndex >= listTasks.length) {
+          return prev;
+        }
+        const reordered = [...listTasks];
+        const [moved] = reordered.splice(fromIndex, 1);
+        if (!moved) return prev;
+        reordered.splice(toIndex, 0, moved);
+
+        let idx = 0;
+        return prev.map((t) => {
+          if (t.listId === currentListId) {
+            const nextItem = reordered[idx++];
+            return nextItem || t;
+          }
+          return t;
+        });
+      });
+    }
+  };
+
+  const handleReorderSubtasks = (parentTaskId: string, fromIndex: number, toIndex: number) => {
+    takeSnapshot();
+    setTasks((prev) => reorderTasksInTree(prev, parentTaskId, fromIndex, toIndex));
+  };
+
+  // Drill-down navigation: resolve full ancestor path down to taskId
+  const handleDrillDown = (taskId: string) => {
+    const fullPath = findTaskPath(tasks, taskId);
+    if (fullPath && fullPath.length > 0) {
+      setDrillDownPath(fullPath.map((t) => t.id));
+    } else {
+      setDrillDownPath((prev) => [...prev, taskId]);
+    }
+    setSelectedTaskId(null);
+  };
+
+  const handleNavigateBack = () => {
+    setDrillDownPath((prev) => prev.slice(0, -1));
+    setSelectedTaskId(null);
+  };
+
+  const handleNavigateToCrumb = (taskId: string | null) => {
+    if (taskId === null) {
+      setDrillDownPath([]);
+    } else {
+      const idx = drillDownPath.indexOf(taskId);
+      if (idx !== -1) {
+        setDrillDownPath(drillDownPath.slice(0, idx + 1));
+      }
+    }
+    setSelectedTaskId(null);
+  };
+
+  const handleExportData = () => {
+    const data = { tasks, lists, exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tasks-backup-${new Date().toISOString().split('T')[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportData = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json';
+    input.onchange = (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        try {
+          const parsed = JSON.parse(event.target?.result as string);
+          if (Array.isArray(parsed.tasks)) {
+            setTasks(parsed.tasks);
+            if (Array.isArray(parsed.lists)) {
+              setLists(parsed.lists);
+              if (parsed.lists.length > 0) setActiveListId(parsed.lists[0].id);
+            }
+            setSelectedTaskId(null);
+          }
+        } catch (err) {
+          alert('Invalid backup format');
+        }
+      };
+      reader.readAsText(file);
+    };
+    input.click();
+  };
+
+  // Render panel based on slot and whether it is in center or side
+  const renderPanel = (
+    slot: PanelSlot,
+    isCenter: boolean,
+    onSwap?: () => void,
+    sidePosition: 'left' | 'right' | 'center' = 'center'
+  ) => {
+    if (slot === 'tasks') {
+      return (
+        <CenterTaskView
+          tasks={currentScopeTasks}
+          activeListId={activeListId}
+          activeListName={activeListName}
+          selectedTaskId={selectedTaskId}
+          drillDownTasks={drillDownTasks}
+          isFocusMode={isFocusMode}
+          isCenterMode={isCenter}
+          isLeftOpen={isLeftOpen}
+          isRightOpen={isRightOpen}
+          sidePosition={sidePosition}
+          onSwapToCenter={onSwap}
+          onSelectTask={setSelectedTaskId}
+          onDrillDown={handleDrillDown}
+          onNavigateBack={handleNavigateBack}
+          onNavigateToCrumb={handleNavigateToCrumb}
+          onToggleTaskComplete={handleToggleTaskComplete}
+          onDeleteTask={handleDeleteTask}
+          onAddTask={handleAddTask}
+          onAddSubtask={handleAddSubtask}
+          onRenameTask={handleRenameTask}
+          onRenameList={handleRenameList}
+          onReorderTasks={handleReorderTasks}
+          onReorderSubtasks={handleReorderSubtasks}
+        />
+      );
+    }
+    if (slot === 'notes') {
+      return (
+        <RightNotesView
+          task={selectedTask}
+          activeList={activeList || null}
+          isTaskSelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
+          isCenterMode={isCenter}
+          sidePosition={sidePosition}
+          onSwapToCenter={onSwap}
+          onUpdateTaskNotes={handleUpdateNotes}
+          onUpdateListDescription={handleUpdateListDescription}
+          onClearSelectedTask={() => setSelectedTaskId(null)}
+        />
+      );
+    }
+    if (slot === 'lists') {
+      return (
+        <SidebarLists
+          lists={lists}
+          tasks={tasks}
+          activeListId={activeListId}
+          selectedTaskId={selectedTaskId}
+          searchQuery={searchQuery}
+          isCenterMode={isCenter}
+          sidePosition={sidePosition}
+          onSwapToCenter={onSwap}
+          onSearchChange={setSearchQuery}
+          onSelectList={handleSelectList}
+          onSelectTask={setSelectedTaskId}
+          onAddList={handleAddList}
+          onDeleteList={handleDeleteList}
+          onRenameList={handleRenameList}
+          onReorderLists={handleReorderLists}
+        />
+      );
+    }
+    return null;
+  };
+
+  if (vaultStatus === 'checking') {
+    return <div className="w-full h-full bg-black" />;
+  }
+
+  if (vaultStatus === 'needs-setup') {
+    return (
+      <VaultSetupView
+        onOpenExisting={handleOpenExistingFolder}
+        onCreateNew={handleCreateNewFolder}
+      />
+    );
+  }
+
+  return (
+    <div
+      onClick={handleGlobalClick}
+      onDoubleClick={handleGlobalDoubleClick}
+      className="w-full h-full flex flex-col bg-black text-white overflow-hidden font-sans select-none relative animate-app-in"
+    >
+      {/* Stealth configure bar with Sync Folder selector */}
+      {!isFocusMode && (
+        <TitleBar 
+          tasks={tasks} 
+          currentDataDir={currentDataDir}
+          onExport={handleExportData} 
+          onImport={handleImportData}
+          onChooseFolder={handleReloadFromDisk}
+        />
+      )}
+
+      {/* Focus Mode Clock: permanently anchored at the top-left window corner */}
+      {isFocusMode && <FocusClock />}
+
+      {/* Fluid Responsive 3-Column Layout */}
+      <div className="flex-1 w-full h-full flex items-center justify-between px-6 sm:px-8 lg:px-10 pb-6 sm:pb-8 relative overflow-hidden gap-8 sm:gap-12 lg:gap-16 xl:gap-24">
+        {/* Left Column: Anchored near left window edge */}
+        <div
+          className={`flex items-center justify-start h-full shrink-0 min-w-0 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isLeftOpen && !isFocusMode
+              ? 'w-[clamp(220px,22vw,340px)] opacity-100 translate-x-0'
+              : 'w-0 opacity-0 -translate-x-12 sm:-translate-x-16 pointer-events-none'
+          }`}
+        >
+          {renderPanel(leftPanel, false, swapLeftWithCenter, 'left')}
+        </div>
+
+        {/* Center Column: Middle Box (Expanded to Center) */}
+        <div className="flex flex-col items-center justify-center h-full shrink-0 min-w-0 flex-1 z-10 relative">
+          {renderPanel(centerPanel, true, undefined, 'center')}
+        </div>
+
+        {/* Right Column: Anchored near right window edge */}
+        <div
+          className={`flex items-center justify-end h-full shrink-0 min-w-0 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isRightOpen && !isFocusMode
+              ? 'w-[clamp(220px,22vw,340px)] opacity-100 translate-x-0'
+              : 'w-0 opacity-0 translate-x-12 sm:translate-x-16 pointer-events-none'
+          }`}
+        >
+          {renderPanel(rightPanel, false, swapRightWithCenter, 'right')}
+        </div>
+      </div>
+
+      {/* Stealth folder switcher + version badge at bottom-left (visible on hover) */}
+      <BottomLeftCornerControls
+        currentDataDir={currentDataDir}
+        onOpenExistingFolder={handleOpenExistingFolder}
+        onCreateNewFolder={handleCreateNewFolder}
+      />
+    </div>
+  );
+};

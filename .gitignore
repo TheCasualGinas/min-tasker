@@ -1,0 +1,15 @@
+node_modules/
+dist/
+release/
+MinTaskerData/
+*.log
+.DS_Store
+Thumbs.db
+
+# Unrelated workspace artifacts & local signing keys (never commit!)
+extracted_assets/
+*.apk
+*.love
+*.pem
+*.rsa
+test_input.txt
