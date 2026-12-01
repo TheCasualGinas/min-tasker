@@ -19,6 +19,9 @@ declare global {
       onUpdateStatus?: (
         callback: (payload: { status: string; version?: string; percent?: number; message?: string }) => void
       ) => () => void;
+      getZoomFactor?: () => Promise<number>;
+      adjustZoom?: (delta: number) => Promise<number>;
+      onZoomChanged?: (callback: (factor: number) => void) => () => void;
     };
   }
 }

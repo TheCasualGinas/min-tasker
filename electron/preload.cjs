@@ -22,5 +22,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('update-status', listener);
     return () => ipcRenderer.removeListener('update-status', listener);
+  },
+  getZoomFactor: () => ipcRenderer.invoke('get-zoom-factor'),
+  adjustZoom: (delta) => ipcRenderer.invoke('adjust-zoom', delta),
+  onZoomChanged: (callback) => {
+    const listener = (_event, factor) => callback(factor);
+    ipcRenderer.on('zoom-changed', listener);
+    return () => ipcRenderer.removeListener('zoom-changed', listener);
   }
 });

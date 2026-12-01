@@ -52,7 +52,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.2');
+  const [version, setVersion] = useState<string>('1.0.3');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -731,6 +731,45 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  // Subtle transient zoom indicator (e.g. "85%") when using Ctrl +/-/0 or Ctrl + Wheel
+  const [zoomToastPercent, setZoomToastPercent] = useState<number | null>(null);
+  const zoomToastTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    const showZoomToast = (factor: number) => {
+      setZoomToastPercent(Math.round(factor * 100));
+      if (zoomToastTimerRef.current) clearTimeout(zoomToastTimerRef.current);
+      zoomToastTimerRef.current = setTimeout(() => {
+        setZoomToastPercent(null);
+      }, 1100);
+    };
+
+    let unsubscribeZoom: (() => void) | undefined;
+    if (window.electronAPI?.onZoomChanged) {
+      unsubscribeZoom = window.electronAPI.onZoomChanged((factor) => {
+        showZoomToast(factor);
+      });
+    }
+
+    const handleCtrlWheel = (e: WheelEvent) => {
+      if ((e.ctrlKey || e.metaKey) && window.electronAPI?.adjustZoom) {
+        e.preventDefault();
+        if (e.deltaY < 0) {
+          window.electronAPI.adjustZoom(1);
+        } else if (e.deltaY > 0) {
+          window.electronAPI.adjustZoom(-1);
+        }
+      }
+    };
+
+    window.addEventListener('wheel', handleCtrlWheel, { passive: false });
+    return () => {
+      window.removeEventListener('wheel', handleCtrlWheel);
+      if (unsubscribeZoom) unsubscribeZoom();
+      if (zoomToastTimerRef.current) clearTimeout(zoomToastTimerRef.current);
+    };
+  }, []);
+
   // Open notes panel when note icon is clicked on a task
   useEffect(() => {
     const handleOpenNotes = () => {
@@ -1295,6 +1334,13 @@ export const App: React.FC = () => {
         onOpenExistingFolder={handleOpenExistingFolder}
         onCreateNewFolder={handleCreateNewFolder}
       />
+
+      {/* Minimalist transient zoom indicator (Ctrl +/-/0 or Ctrl+Wheel) */}
+      {zoomToastPercent !== null && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 pointer-events-none select-none px-3 py-1 rounded-full bg-black border border-white/25 font-mono text-xs text-white/75 tracking-wider animate-app-in">
+          {zoomToastPercent}%
+        </div>
+      )}
     </div>
   );
 };

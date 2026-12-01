@@ -342,24 +342,42 @@ function setupFolderWatcher() {
   }, 2500);
 }
 
-// Config file storing user's selected Vault / data folder
+// Config file storing per-device settings (Vault path, UI zoom factor)
 function getConfigFile() {
   const userDir = app.getPath('userData');
   return path.join(userDir, 'config.json');
 }
 
-// Returns the user-configured Vault folder ONLY if configured and still present on disk
-function getConfiguredDataDir() {
+function readConfig() {
   try {
     const cfgPath = getConfigFile();
     if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      if (cfg.dataDir && typeof cfg.dataDir === 'string' && fs.existsSync(cfg.dataDir)) {
-        return cfg.dataDir;
-      }
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') return parsed;
     }
   } catch (err) {
     console.error('Error reading config:', err);
+  }
+  return {};
+}
+
+function writeConfig(patch) {
+  try {
+    const cfgPath = getConfigFile();
+    const userDir = path.dirname(cfgPath);
+    if (!fs.existsSync(userDir)) fs.mkdirSync(userDir, { recursive: true });
+    const next = { ...readConfig(), ...patch };
+    fs.writeFileSync(cfgPath, JSON.stringify(next, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('Error writing config:', err);
+  }
+}
+
+// Returns the user-configured Vault folder ONLY if configured and still present on disk
+function getConfiguredDataDir() {
+  const cfg = readConfig();
+  if (cfg.dataDir && typeof cfg.dataDir === 'string' && fs.existsSync(cfg.dataDir)) {
+    return cfg.dataDir;
   }
   return null;
 }
@@ -369,14 +387,33 @@ function getDataDir() {
 }
 
 function setDataDir(newDir) {
-  try {
-    const cfgPath = getConfigFile();
-    const userDir = path.dirname(cfgPath);
-    if (!fs.existsSync(userDir)) fs.mkdirSync(userDir, { recursive: true });
-    fs.writeFileSync(cfgPath, JSON.stringify({ dataDir: newDir }, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error writing config:', err);
+  writeConfig({ dataDir: newDir });
+}
+
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 1.5;
+const ZOOM_STEP = 0.05;
+
+function clampZoom(val) {
+  const num = typeof val === 'number' && !Number.isNaN(val) ? val : 1.0;
+  return Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, num)) * 100) / 100;
+}
+
+function getSavedZoomFactor() {
+  const cfg = readConfig();
+  return clampZoom(typeof cfg.zoomFactor === 'number' ? cfg.zoomFactor : 1.0);
+}
+
+function applyZoomFactor(nextFactor, notifyRenderer = true) {
+  const clamped = clampZoom(nextFactor);
+  writeConfig({ zoomFactor: clamped });
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.setZoomFactor(clamped);
+    if (notifyRenderer) {
+      mainWindow.webContents.send('zoom-changed', clamped);
+    }
   }
+  return clamped;
 }
 
 function createWindow() {
@@ -418,11 +455,41 @@ function createWindow() {
     mainWindow.loadFile(indexPath);
   }
 
-  // DevTools shortcut (F12 or Ctrl+Shift+I)
+  // Restore per-device zoom factor once page loads
+  mainWindow.webContents.on('did-finish-load', () => {
+    const savedZoom = getSavedZoomFactor();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.setZoomFactor(savedZoom);
+    }
+  });
+
+  // DevTools & UI Zoom shortcuts (F12, Ctrl+Shift+I, Ctrl +/-/0)
   mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+
     if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
       mainWindow.webContents.toggleDevTools();
       event.preventDefault();
+      return;
+    }
+
+    if ((input.control || input.meta) && !input.alt) {
+      const current = mainWindow.webContents.getZoomFactor();
+      if (input.key === '+' || input.key === '=' || input.code === 'Equal' || input.code === 'NumpadAdd') {
+        applyZoomFactor(current + ZOOM_STEP, true);
+        event.preventDefault();
+        return;
+      }
+      if (input.key === '-' || input.key === '_' || input.code === 'Minus' || input.code === 'NumpadSubtract') {
+        applyZoomFactor(current - ZOOM_STEP, true);
+        event.preventDefault();
+        return;
+      }
+      if (input.key === '0' || input.code === 'Digit0' || input.code === 'Numpad0') {
+        applyZoomFactor(1.0, true);
+        event.preventDefault();
+        return;
+      }
     }
   });
 
@@ -593,6 +660,17 @@ function setupAutoUpdater() {
 
 ipcMain.handle('get-app-version', async () => {
   return app.getVersion();
+});
+
+ipcMain.handle('get-zoom-factor', async () => {
+  return getSavedZoomFactor();
+});
+
+ipcMain.handle('adjust-zoom', async (_event, delta) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return 1.0;
+  if (delta === 0) return applyZoomFactor(1.0, true);
+  const current = mainWindow.webContents.getZoomFactor();
+  return applyZoomFactor(current + (delta > 0 ? ZOOM_STEP : -ZOOM_STEP), true);
 });
 
 ipcMain.handle('check-for-updates', async () => {
