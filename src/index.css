@@ -68,6 +68,10 @@
   -webkit-backdrop-filter: none !important;
 }
 
+.flat-panel-frameless {
+  border-color: rgba(255, 255, 255, 0) !important;
+}
+
 /* Smooth GPU-friendly animations without layout-breaking transforms on root */
 @keyframes appFadeIn {
   from {

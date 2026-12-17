@@ -48,28 +48,6 @@ import {
   formatTaskAsMarkdown,
 } from './utils/taskTree';
 
-// Minimalist clock displayed in Focus Mode (Hour & Minutes only, font-sans)
-// Permanently anchored at the window's top-left corner
-const FocusClock: React.FC = () => {
-  const [now, setNow] = useState(() => new Date());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const hours = String(now.getHours()).padStart(2, '0');
-  const minutes = String(now.getMinutes()).padStart(2, '0');
-
-  return (
-    <div className="absolute top-3 sm:top-4 left-4 sm:left-6 select-none pointer-events-none z-30 animate-app-in">
-      <div className="font-sans font-light tabular-nums tracking-[0.16em] text-white/35 text-xl sm:text-2xl">
-        {hours}:{minutes}
-      </div>
-    </div>
-  );
-};
-
 // Stealth bottom-left controls: Folder switcher icon above Version text (hidden by default, visible on hover)
 interface BottomLeftCornerControlsProps {
   currentDataDir: string;
@@ -82,7 +60,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.11');
+  const [version, setVersion] = useState<string>('1.0.12');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -2011,6 +1989,7 @@ export const App: React.FC = () => {
           task={selectedTask}
           activeList={activeList || null}
           isTaskSelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
+          isFocusMode={isFocusMode}
           isCenterMode={isCenter}
           sidePosition={sidePosition}
           onSwapToCenter={onSwap}
@@ -2028,6 +2007,7 @@ export const App: React.FC = () => {
           activeListId={activeListId}
           selectedTaskId={selectedTaskId}
           searchQuery={searchQuery}
+          isFocusMode={isFocusMode}
           isCenterMode={isCenter}
           sidePosition={sidePosition}
           onSwapToCenter={onSwap}
@@ -2138,19 +2118,21 @@ export const App: React.FC = () => {
       onDoubleClick={handleGlobalDoubleClick}
       className="w-full h-full flex flex-col bg-black text-white overflow-hidden font-sans select-none relative animate-app-in"
     >
-      {/* Stealth configure bar with Sync Folder selector */}
-      {!isFocusMode && (
-        <TitleBar 
-          tasks={tasks} 
+      {/* Always-draggable top window strip (keeps window movable even in Focus Mode) */}
+      {isFocusMode ? (
+        <div
+          aria-hidden="true"
+          className="h-9 w-full bg-black shrink-0 app-drag-region relative z-40 select-none"
+        />
+      ) : (
+        <TitleBar
+          tasks={tasks}
           currentDataDir={currentDataDir}
-          onExport={handleExportData} 
+          onExport={handleExportData}
           onImport={handleImportData}
           onChooseFolder={handleReloadFromDisk}
         />
       )}
-
-      {/* Focus Mode Clock: permanently anchored at the top-left window corner */}
-      {isFocusMode && <FocusClock />}
 
       {/* Fluid Responsive 3-Column Layout */}
       <div className="flex-1 w-full h-full flex items-center justify-between px-6 sm:px-8 lg:px-10 pb-6 sm:pb-8 relative overflow-hidden gap-8 sm:gap-12 lg:gap-16 xl:gap-24">

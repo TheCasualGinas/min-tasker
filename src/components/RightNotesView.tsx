@@ -6,6 +6,7 @@ interface RightNotesViewProps {
   task: Task | null;
   activeList: TaskList | null;
   isTaskSelected?: boolean;
+  isFocusMode?: boolean;
   isCenterMode?: boolean;
   sidePosition?: 'left' | 'right' | 'center';
   onUpdateTaskNotes: (notes: string) => void;
@@ -18,6 +19,7 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
   task,
   activeList,
   isTaskSelected = false,
+  isFocusMode = false,
   isCenterMode = false,
   sidePosition = 'right',
   onUpdateTaskNotes,
@@ -80,7 +82,9 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
     <div
       className={`notes-panel-area group/panel relative ${
         isCenterMode
-          ? 'focus-card-area w-full flat-panel rounded-[46px] max-w-[880px] max-h-[82vh] p-7 sm:p-10 flex flex-col overflow-hidden select-text z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]'
+          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[880px] max-h-[82vh] p-7 sm:p-10 flex flex-col overflow-hidden select-text z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              isFocusMode ? 'flat-panel-frameless' : ''
+            }`
           : 'w-[clamp(240px,22vw,320px)] max-h-[66vh] h-auto flat-panel rounded-3xl p-5 flex flex-col shrink-0 my-auto overflow-hidden transition-all duration-500 cursor-text select-text'
       }`}
     >
@@ -106,7 +110,11 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
       )}
 
       {/* Title Header with "Note / TargetName (70% opacity)" */}
-      <div className={`shrink-0 border-b border-white/10 ${isCenterMode ? 'pb-4 mb-5 text-center' : 'pb-2.5 mb-3'}`}>
+      <div
+        className={`shrink-0 border-b transition-colors duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          isFocusMode && isCenterMode ? 'border-transparent' : 'border-white/10'
+        } ${isCenterMode ? 'pb-4 mb-5 text-center' : 'pb-2.5 mb-3'}`}
+      >
         <div className={`flex items-center ${isCenterMode ? 'justify-center' : 'justify-between'} gap-2 min-h-[28px]`}>
           <h3
             className={`font-normal tracking-tight flex items-center gap-1.5 truncate ${

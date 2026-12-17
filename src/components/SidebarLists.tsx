@@ -19,6 +19,7 @@ interface SidebarListsProps {
   activeListId: string;
   selectedTaskId: string | null;
   searchQuery: string;
+  isFocusMode?: boolean;
   isCenterMode?: boolean;
   sidePosition?: 'left' | 'right' | 'center';
   onSwapToCenter?: () => void;
@@ -37,6 +38,7 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
   activeListId,
   selectedTaskId,
   searchQuery,
+  isFocusMode = false,
   isCenterMode = false,
   sidePosition = 'left',
   onSwapToCenter,
@@ -110,7 +112,9 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
     <div
       className={`sidebar-lists-area group/panel relative ${
         isCenterMode
-          ? 'focus-card-area w-full flat-panel rounded-[46px] max-w-[780px] max-h-[82vh] p-7 sm:p-9 flex flex-col select-none z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]'
+          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[780px] max-h-[82vh] p-7 sm:p-9 flex flex-col select-none z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              isFocusMode ? 'flat-panel-frameless' : ''
+            }`
           : 'w-[clamp(240px,22vw,320px)] max-h-[66vh] h-auto flat-panel rounded-3xl p-4 flex flex-col shrink-0 my-auto overflow-hidden select-none z-20 transition-all duration-500 cursor-pointer'
       }`}
     >
@@ -136,7 +140,11 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
       )}
       {/* Centered title when expanded in center */}
       {isCenterMode && (
-        <div className="pb-3 border-b border-white/10 mb-4 text-center">
+        <div
+          className={`pb-3 border-b transition-colors duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] mb-4 text-center ${
+            isFocusMode ? 'border-transparent' : 'border-white/10'
+          }`}
+        >
           <h2 className="font-normal text-white text-[clamp(24px,2.4vw,34px)] tracking-tight">
             Lists
           </h2>

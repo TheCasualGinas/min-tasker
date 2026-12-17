@@ -1249,7 +1249,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
         isCenterMode
           ? `w-full flat-panel flex flex-col overflow-hidden select-none z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
               isFocusMode
-                ? 'max-w-[920px] max-h-[85vh] p-8 sm:p-10 rounded-[48px]'
+                ? 'flat-panel-frameless max-w-[920px] max-h-[85vh] p-8 sm:p-10 rounded-[48px]'
                 : !isLeftOpen && !isRightOpen
                 ? 'max-w-[880px] max-h-[82vh] p-7 sm:p-9 rounded-[46px]'
                 : !isLeftOpen || !isRightOpen
@@ -1286,7 +1286,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             onSelectTask(null);
           }
         }}
-        className={`border-b border-white/10 shrink-0 flex items-center justify-center relative ${
+        className={`border-b transition-colors duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 flex items-center justify-center relative ${
+          isFocusMode && isCenterMode ? 'border-transparent' : 'border-white/10'
+        } ${
           isCenterMode ? 'pb-4 mb-4 min-h-[50px]' : 'pb-2.5 mb-3 min-h-[36px]'
         }`}
       >

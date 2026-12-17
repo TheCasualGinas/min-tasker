@@ -50,7 +50,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   };
 
   return (
-    <header className="h-8 w-full bg-black flex items-center justify-end px-3 select-none app-drag-region shrink-0 relative z-40">
+    <header className="h-9 w-full bg-black flex items-center justify-end px-3 select-none app-drag-region shrink-0 relative z-40">
       {/* Top right stealth bar - appears only on hover */}
       <div className="app-no-drag opacity-0 hover:opacity-100 transition-opacity duration-300 flex items-center gap-2 py-1 px-2.5 rounded-full border border-white/10 bg-black">
         {/* Choose Data Sync Folder Button */}
