@@ -35,6 +35,9 @@ import {
   addSubtaskInTree,
   addSubtaskAndSyncAncestors,
   toggleSubtaskAndSyncAncestors,
+  sortListTasksByLeadingNumber,
+  sortSiblingScopeInTree,
+  sortAllTasksByLeadingNumber,
   reorderTasksInTree,
   createEmptyTask,
   cloneTaskTreeWithNewIds,
@@ -60,7 +63,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.12');
+  const [version, setVersion] = useState<string>('1.0.13');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -309,7 +312,7 @@ export const App: React.FC = () => {
   const initialViewRef = useRef(loadViewState());
   const initialView = initialViewRef.current;
 
-  const [tasks, setTasks] = useState<Task[]>(() => loadTasks());
+  const [tasks, setTasks] = useState<Task[]>(() => sortAllTasksByLeadingNumber(loadTasks()));
   const [lists, setLists] = useState<TaskList[]>(() => ensureCompletedList(loadLists()));
   const [activeListId, setActiveListId] = useState<string>(() => {
     if (typeof initialView.activeListId === 'string' && initialView.activeListId) {
@@ -578,9 +581,11 @@ export const App: React.FC = () => {
       ? diskData.lists.filter(Boolean).map(normalizeList)
       : [];
     const normalizedLists = ensureCompletedList(rawLists);
-    const normalizedTasks = Array.isArray(diskData.tasks)
-      ? diskData.tasks.filter(Boolean).map((t) => normalizeTask(t))
-      : [];
+    const normalizedTasks = sortAllTasksByLeadingNumber(
+      Array.isArray(diskData.tasks)
+        ? diskData.tasks.filter(Boolean).map((t) => normalizeTask(t))
+        : []
+    );
 
     skipNextDiskWriteRef.current = true;
     saveTasks(normalizedTasks);
@@ -1269,7 +1274,12 @@ export const App: React.FC = () => {
     const archivedTask = updateSubtreeListId(completedSubtree, COMPLETED_LIST_ID);
 
     setLists((prev) => ensureCompletedList(prev));
-    setTasks([archivedTask, ...deleteTaskInTree(baseTasks, rootTask.id)]);
+    setTasks(
+      sortListTasksByLeadingNumber(
+        [archivedTask, ...deleteTaskInTree(baseTasks, rootTask.id)],
+        COMPLETED_LIST_ID
+      )
+    );
 
     const curSelected = selectedTaskIdRef.current;
     if (curSelected && isDescendantOrSelf(baseTasks, rootTask.id, curSelected)) {
@@ -1335,7 +1345,12 @@ export const App: React.FC = () => {
       : preparedRoot;
     const restoredTask = updateSubtreeListId(restoredSubtree, targetList.id);
 
-    setTasks([...deleteTaskInTree(baseTasks, rootTask.id), restoredTask]);
+    setTasks(
+      sortListTasksByLeadingNumber(
+        [...deleteTaskInTree(baseTasks, rootTask.id), restoredTask],
+        targetList.id
+      )
+    );
 
     const curSelected = selectedTaskIdRef.current;
     if (curSelected && isDescendantOrSelf(baseTasks, rootTask.id, curSelected)) {
@@ -1469,7 +1484,7 @@ export const App: React.FC = () => {
 
     const newTask = createEmptyTask(title, targetListId);
     lastEditedRootTaskIdRef.current = newTask.id;
-    setTasks((prev) => [...prev, newTask]);
+    setTasks((prev) => sortListTasksByLeadingNumber([...prev, newTask], targetListId));
 
     if (addSubtaskImmediately) {
       setSelectedTaskId(newTask.id);
@@ -1506,11 +1521,16 @@ export const App: React.FC = () => {
   };
 
   const handleRenameTask = (taskId: string, newTitle: string) => {
-    recordLastEditedTask(taskId);
+    const existing = findTaskById(tasksRef.current, taskId);
+    if (!existing) return;
+    if (!isDividerTask(existing)) {
+      recordLastEditedTask(taskId);
+    }
     takeSnapshot();
-    setTasks((prev) =>
-      updateTaskInTree(prev, taskId, (t) => ({ ...t, title: newTitle }))
-    );
+    setTasks((prev) => {
+      const updated = updateTaskInTree(prev, taskId, (t) => ({ ...t, title: newTitle }));
+      return isDividerTask(existing) ? updated : sortSiblingScopeInTree(updated, taskId);
+    });
   };
 
   const handleUpdateNotes = (notes: string) => {
@@ -1724,9 +1744,11 @@ export const App: React.FC = () => {
     setTasks((prev) => {
       const stripped = deleteTaskInTree(prev, taskId);
       if (targetParentTaskId) {
-        return addSubtaskInTree(stripped, targetParentTaskId, movedSubtree);
+        const added = addSubtaskInTree(stripped, targetParentTaskId, movedSubtree);
+        return isDividerTask(movedSubtree) ? added : sortSiblingScopeInTree(added, movedSubtree.id);
       }
-      return [...stripped, movedSubtree];
+      const next = [...stripped, movedSubtree];
+      return isDividerTask(movedSubtree) ? next : sortListTasksByLeadingNumber(next, targetListId);
     });
 
     const curSelected = selectedTaskIdRef.current;
@@ -2118,46 +2140,46 @@ export const App: React.FC = () => {
       onDoubleClick={handleGlobalDoubleClick}
       className="w-full h-full flex flex-col bg-black text-white overflow-hidden font-sans select-none relative animate-app-in"
     >
-      {/* Always-draggable top window strip (keeps window movable even in Focus Mode) */}
-      {isFocusMode ? (
-        <div
-          aria-hidden="true"
-          className="h-9 w-full bg-black shrink-0 app-drag-region relative z-40 select-none"
-        />
-      ) : (
-        <TitleBar
-          tasks={tasks}
-          currentDataDir={currentDataDir}
-          onExport={handleExportData}
-          onImport={handleImportData}
-          onChooseFolder={handleReloadFromDisk}
-        />
-      )}
+      {/* Always-mounted draggable TitleBar (never unmounts on Focus Mode toggle -> zero jump & always draggable!) */}
+      <TitleBar
+        tasks={tasks}
+        currentDataDir={currentDataDir}
+        isFocusMode={isFocusMode}
+        onExport={handleExportData}
+        onImport={handleImportData}
+        onChooseFolder={handleReloadFromDisk}
+      />
 
-      {/* Fluid Responsive 3-Column Layout */}
-      <div className="flex-1 w-full h-full flex items-center justify-between px-6 sm:px-8 lg:px-10 pb-6 sm:pb-8 relative overflow-hidden gap-8 sm:gap-12 lg:gap-16 xl:gap-24">
-        {/* Left Column: Anchored near left window edge */}
+      {/* Fluid Responsive 3-Column Layout (GPU-composited sidebars -> silky-smooth Focus Mode enter & exit) */}
+      <div className="flex-1 w-full h-full flex items-center justify-center pb-6 sm:pb-8 relative overflow-hidden">
+        {/* Left Column: GPU transform + opacity only */}
         <div
-          className={`flex items-center justify-start h-full shrink-0 min-w-0 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          className={`absolute left-5 sm:left-7 lg:left-10 inset-y-0 pb-6 sm:pb-8 w-[clamp(210px,20vw,310px)] flex items-center justify-start z-20 will-change-[transform,opacity] transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             isLeftOpen && !isFocusMode
-              ? 'w-[clamp(220px,22vw,340px)] opacity-100 translate-x-0'
-              : 'w-0 opacity-0 -translate-x-12 sm:-translate-x-16 pointer-events-none'
+              ? 'opacity-100 translate-x-0 pointer-events-auto'
+              : 'opacity-0 -translate-x-10 pointer-events-none'
           }`}
         >
           {renderPanel(leftPanel, false, swapLeftWithCenter, 'left')}
         </div>
 
-        {/* Center Column: Middle Box (Expanded to Center) */}
-        <div className="flex flex-col items-center justify-center h-full shrink-0 min-w-0 flex-1 z-10 relative">
+        {/* Center Column: Stable slot (no layout reflow fighting sidebars during Focus Mode transition) */}
+        <div
+          className={`flex flex-col items-center justify-center h-full w-full min-w-0 z-10 relative transition-[padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            isLeftOpen ? 'pl-[clamp(242px,23vw,366px)]' : 'pl-6 sm:pl-10'
+          } ${
+            isRightOpen ? 'pr-[clamp(242px,23vw,366px)]' : 'pr-6 sm:pr-10'
+          }`}
+        >
           {renderPanel(centerPanel, true, undefined, 'center')}
         </div>
 
-        {/* Right Column: Anchored near right window edge */}
+        {/* Right Column: GPU transform + opacity only */}
         <div
-          className={`flex items-center justify-end h-full shrink-0 min-w-0 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          className={`absolute right-5 sm:right-7 lg:right-10 inset-y-0 pb-6 sm:pb-8 w-[clamp(210px,20vw,310px)] flex items-center justify-end z-20 will-change-[transform,opacity] transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             isRightOpen && !isFocusMode
-              ? 'w-[clamp(220px,22vw,340px)] opacity-100 translate-x-0'
-              : 'w-0 opacity-0 translate-x-12 sm:translate-x-16 pointer-events-none'
+              ? 'opacity-100 translate-x-0 pointer-events-auto'
+              : 'opacity-0 translate-x-10 pointer-events-none'
           }`}
         >
           {renderPanel(rightPanel, false, swapRightWithCenter, 'right')}

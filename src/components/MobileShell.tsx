@@ -36,6 +36,7 @@ import {
   DropPlacement,
   isCompletedList,
   isDividerTask,
+  getDividerLabel,
   shouldRenderAutoCompletedDivider,
 } from '../utils/taskTree';
 
@@ -171,7 +172,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.12');
+  const [appVersion, setAppVersion] = useState<string>('1.0.13');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -627,11 +628,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         let lastValidBottom = -Infinity;
 
         for (const el of rowEls) {
+          if (el.closest('.accordion-closed')) continue;
           const targetId = el.getAttribute('data-task-drop-id');
           if (!targetId || targetId === draggedId) continue;
           if (isDescendantOrSelf(currentScope, draggedId, targetId)) continue;
           const r = el.getBoundingClientRect();
-          if (r.height <= 0) continue;
+          if (r.height <= 2) continue;
 
           if (r.top < firstValidTop) {
             firstValidTop = r.top;
@@ -1293,12 +1295,29 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }, 30);
   };
 
-  const handleSaveTaskRename = (taskId: string) => {
+  const handleSaveTaskRename = (taskId: string, allowEmpty = false) => {
     if (renamingTaskIdRef.current !== taskId) return;
     const trimmed = renameTaskValueRef.current.trim();
-    if (trimmed) onRenameTask(taskId, trimmed);
+    if (trimmed || allowEmpty) onRenameTask(taskId, trimmed);
     renamingTaskIdRef.current = null;
     setRenamingTaskId(null);
+  };
+
+  const startRenamingDivider = (divider: Task) => {
+    const label = getDividerLabel(divider);
+    renamingTaskIdRef.current = divider.id;
+    renameTaskValueRef.current = label;
+    setRenamingTaskId(divider.id);
+    setRenameTaskValue(label);
+    setActiveActionTaskId(null);
+    setTimeout(() => {
+      const input = document.getElementById(`mobile-rename-divider-${divider.id}`) as HTMLInputElement | null;
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.select();
+        scrollElementIntoView(input);
+      }
+    }, 30);
   };
 
   const handleRenameTaskKeyDown = (
@@ -1488,6 +1507,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const showAutoCompletedDivider = shouldRenderAutoCompletedDivider(subtasks, subIndex);
 
             if (isDivider) {
+              const dividerLabel = getDividerLabel(st);
+              const isRenamingDivider = renamingTaskId === st.id;
               return (
                 <div
                   key={st.id}
@@ -1505,11 +1526,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     data-task-drop-divider="true"
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      startLongPress(e, 'tree-task', subGroupKey, subIndex, {
-                        parentId: parentTask.id,
-                        taskId: st.id,
-                        taskTitle: 'Divider',
-                      });
+                      if (!isRenamingDivider) {
+                        startLongPress(e, 'tree-task', subGroupKey, subIndex, {
+                          parentId: parentTask.id,
+                          taskId: st.id,
+                          taskTitle: dividerLabel || 'Divider',
+                        });
+                      }
                     }}
                     onTouchStart={(e) => handleRowTouchStart(e, st.id)}
                     onTouchMove={(e) => handleRowTouchMove(e, st.id)}
@@ -1521,7 +1544,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (justDraggedRef.current || justSwipedRowRef.current) return;
+                      if (justDraggedRef.current || justSwipedRowRef.current || isRenamingDivider) return;
                       setActiveActionTaskId((prev) => (prev === st.id ? null : st.id));
                     }}
                     style={{
@@ -1535,16 +1558,64 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           ? 'none'
                           : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    className="flex items-center gap-2.5 py-2.5 pr-3 rounded-2xl"
+                    className="flex items-end gap-2.5 py-2.5 pr-3 rounded-2xl"
                   >
-                    <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
-                    <div className="flex-1 h-[1px] bg-white/25" />
+                    <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0 mb-[-3px]" />
+                    <div className="flex-1 flex flex-col min-w-0">
+                      {isRenamingDivider ? (
+                        <input
+                          id={`mobile-rename-divider-${st.id}`}
+                          type="text"
+                          autoFocus
+                          spellCheck={false}
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          value={renameTaskValue}
+                          placeholder="Divider name..."
+                          onChange={(e) => {
+                            renameTaskValueRef.current = e.target.value;
+                            setRenameTaskValue(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.keyCode === 13) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleSaveTaskRename(st.id, true);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              renamingTaskIdRef.current = null;
+                              setRenamingTaskId(null);
+                            }
+                          }}
+                          onBlur={() => handleSaveTaskRename(st.id, true)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="bg-transparent text-left text-[10.5px] font-normal text-white/65 placeholder-white/25 tracking-wide leading-tight mb-1 focus:outline-none w-full"
+                        />
+                      ) : dividerLabel ? (
+                        <span className="text-left text-[10.5px] font-normal text-white/30 tracking-wide leading-tight mb-1 truncate">
+                          {dividerLabel}
+                        </span>
+                      ) : null}
+                      <div className="w-full h-[1px] bg-white/25" />
+                    </div>
                   </div>
-                  {isActionsOpen && (
+                  {isActionsOpen && !isRenamingDivider && (
                     <div
                       className="flex items-center gap-1.5 pb-1.5 animate-app-in"
                       style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 34}px` }}
                     >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startRenamingDivider(st);
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Name</span>
+                      </button>
                       {onMoveTask && (
                         <button
                           type="button"
@@ -2257,6 +2328,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               isDrilledDown && shouldRenderAutoCompletedDivider(scopeTasks, taskIndex);
 
             if (isDivider) {
+              const dividerLabel = getDividerLabel(task);
+              const isRenamingDivider = renamingTaskId === task.id;
               return (
                 <div
                   key={task.id}
@@ -2271,10 +2344,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     data-task-drop-divider="true"
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      startLongPress(e, 'tree-task', 'tasks', taskIndex, {
-                        taskId: task.id,
-                        taskTitle: 'Divider',
-                      });
+                      if (!isRenamingDivider) {
+                        startLongPress(e, 'tree-task', 'tasks', taskIndex, {
+                          taskId: task.id,
+                          taskTitle: dividerLabel || 'Divider',
+                        });
+                      }
                     }}
                     onTouchStart={(e) => handleRowTouchStart(e, task.id)}
                     onTouchMove={(e) => handleRowTouchMove(e, task.id)}
@@ -2286,7 +2361,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (justDraggedRef.current || justSwipedRowRef.current) return;
+                      if (justDraggedRef.current || justSwipedRowRef.current || isRenamingDivider) return;
                       setActiveActionTaskId((prev) => (prev === task.id ? null : task.id));
                     }}
                     style={{
@@ -2299,12 +2374,58 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           ? 'none'
                           : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    className="flex items-center px-3 py-3 rounded-2xl"
+                    className="flex flex-col px-3 py-3 rounded-2xl"
                   >
-                    <div className="flex-1 h-[1px] bg-white/30" />
+                    {isRenamingDivider ? (
+                      <input
+                        id={`mobile-rename-divider-${task.id}`}
+                        type="text"
+                        autoFocus
+                        spellCheck={false}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        value={renameTaskValue}
+                        placeholder="Divider name..."
+                        onChange={(e) => {
+                          renameTaskValueRef.current = e.target.value;
+                          setRenameTaskValue(e.target.value);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.keyCode === 13) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleSaveTaskRename(task.id, true);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            renamingTaskIdRef.current = null;
+                            setRenamingTaskId(null);
+                          }
+                        }}
+                        onBlur={() => handleSaveTaskRename(task.id, true)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-transparent text-left text-[11px] font-normal text-white/65 placeholder-white/25 tracking-wide leading-tight mb-1.5 focus:outline-none w-full"
+                      />
+                    ) : dividerLabel ? (
+                      <span className="text-left text-[11px] font-normal text-white/35 tracking-wide leading-tight mb-1.5 truncate">
+                        {dividerLabel}
+                      </span>
+                    ) : null}
+                    <div className="w-full h-[1px] bg-white/30" />
                   </div>
-                  {isActionsOpen && (
+                  {isActionsOpen && !isRenamingDivider && (
                     <div className="flex items-center gap-1.5 px-3 pb-2 animate-app-in">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startRenamingDivider(task);
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Name</span>
+                      </button>
                       {onMoveTask && (
                         <button
                           type="button"

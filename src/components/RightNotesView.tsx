@@ -82,10 +82,10 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
     <div
       className={`notes-panel-area group/panel relative ${
         isCenterMode
-          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[880px] max-h-[82vh] p-7 sm:p-10 flex flex-col overflow-hidden select-text z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[820px] max-h-[82vh] p-7 sm:p-10 flex flex-col overflow-hidden select-text z-10 transition-[border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isFocusMode ? 'flat-panel-frameless' : ''
             }`
-          : 'w-[clamp(240px,22vw,320px)] max-h-[66vh] h-auto flat-panel rounded-3xl p-5 flex flex-col shrink-0 my-auto overflow-hidden transition-all duration-500 cursor-text select-text'
+          : 'w-full max-h-[66vh] h-auto flat-panel rounded-3xl p-5 flex flex-col shrink-0 my-auto overflow-hidden cursor-text select-text'
       }`}
     >
       {/* Small swap arrow when hovered on side panel */}

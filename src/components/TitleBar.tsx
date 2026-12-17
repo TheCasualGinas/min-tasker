@@ -5,6 +5,7 @@ import { Task } from '../types';
 interface TitleBarProps {
   tasks: Task[];
   currentDataDir?: string;
+  isFocusMode?: boolean;
   onExport: () => void;
   onImport: () => void;
   onChooseFolder?: (selectedDir?: string) => void;
@@ -14,6 +15,7 @@ interface TitleBarProps {
 export const TitleBar: React.FC<TitleBarProps> = ({ 
   tasks, 
   currentDataDir,
+  isFocusMode = false,
   onExport, 
   onImport,
   onChooseFolder,
@@ -51,8 +53,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   return (
     <header className="h-9 w-full bg-black flex items-center justify-end px-3 select-none app-drag-region shrink-0 relative z-40">
-      {/* Top right stealth bar - appears only on hover */}
-      <div className="app-no-drag opacity-0 hover:opacity-100 transition-opacity duration-300 flex items-center gap-2 py-1 px-2.5 rounded-full border border-white/10 bg-black">
+      {/* Top right stealth bar - hidden in Focus Mode while keeping drag strip always active */}
+      <div
+        className={`app-no-drag transition-opacity duration-300 flex items-center gap-2 py-1 px-2.5 rounded-full border border-white/10 bg-black ${
+          isFocusMode ? 'opacity-0 pointer-events-none' : 'opacity-0 hover:opacity-100'
+        }`}
+      >
         {/* Choose Data Sync Folder Button */}
         {window.electronAPI?.isElectron && (
           <div className="flex items-center gap-1 border-r border-white/10 pr-2">

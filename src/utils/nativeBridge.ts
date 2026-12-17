@@ -135,9 +135,9 @@ export function initNativeBridge(): void {
     getAppVersion: async () => {
       try {
         const res = await MinTaskerNative.getAppVersion();
-        return res?.version || '1.0.12';
+        return res?.version || '1.0.13';
       } catch {
-        return '1.0.12';
+        return '1.0.13';
       }
     },
 

@@ -59,9 +59,10 @@ function atomicWriteIfChanged(filePath, content) {
 function normalizeTaskForSync(t, listId, index) {
   const id = t && t.id ? String(t.id) : `task-${listId}-${index}-${Math.random().toString(36).slice(2, 6)}`;
   const isDivider = t?.type === 'divider';
+  const rawTitle = typeof t?.title === 'string' ? t.title : '';
   const normalized = {
     id,
-    title: isDivider ? '---' : typeof t?.title === 'string' ? t.title : '',
+    title: isDivider ? (rawTitle.trim() === '---' ? '' : rawTitle) : rawTitle,
     completed: isDivider ? false : Boolean(t?.completed),
     listId,
     notes: isDivider ? '' : typeof t?.notes === 'string' ? t.notes : '',

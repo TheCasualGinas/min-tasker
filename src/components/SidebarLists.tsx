@@ -112,10 +112,10 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
     <div
       className={`sidebar-lists-area group/panel relative ${
         isCenterMode
-          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[780px] max-h-[82vh] p-7 sm:p-9 flex flex-col select-none z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[780px] max-h-[82vh] p-7 sm:p-9 flex flex-col select-none z-10 transition-[border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isFocusMode ? 'flat-panel-frameless' : ''
             }`
-          : 'w-[clamp(240px,22vw,320px)] max-h-[66vh] h-auto flat-panel rounded-3xl p-4 flex flex-col shrink-0 my-auto overflow-hidden select-none z-20 transition-all duration-500 cursor-pointer'
+          : 'w-full max-h-[66vh] h-auto flat-panel rounded-3xl p-4 flex flex-col shrink-0 my-auto overflow-hidden select-none z-20 cursor-pointer'
       }`}
     >
       {/* Small swap arrow when hovered on side panel */}

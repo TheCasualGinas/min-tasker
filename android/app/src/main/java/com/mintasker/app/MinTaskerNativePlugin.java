@@ -363,8 +363,10 @@ public class MinTaskerNativePlugin extends Plugin {
                 id = "task-" + listId + "-" + index + "-" + System.currentTimeMillis();
             }
             boolean isDivider = t != null && "divider".equals(t.optString("type", ""));
+            String rawTitle = t != null ? t.optString("title", "") : "";
+            String normTitle = isDivider ? ("---".equals(rawTitle.trim()) ? "" : rawTitle) : rawTitle;
             out.put("id", id);
-            out.put("title", isDivider ? "---" : (t != null ? t.optString("title", "") : ""));
+            out.put("title", normTitle);
             out.put("completed", !isDivider && t != null && t.optBoolean("completed", false));
             out.put("listId", listId);
             out.put("notes", isDivider ? "" : (t != null ? t.optString("notes", "") : ""));

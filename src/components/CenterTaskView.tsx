@@ -6,6 +6,7 @@ import {
   isDescendantOrSelf,
   DropPlacement,
   isDividerTask,
+  getDividerLabel,
   isCompletedList,
   shouldRenderAutoCompletedDivider,
 } from '../utils/taskTree';
@@ -160,8 +161,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       return { targetId: null, placement: 'end', snapY: sliceY, snapLeft: cRect.left + 20 };
     }
 
-    type RowBox = { id: string; depth: number; top: number; bottom: number; mid: number; left: number };
+    type RowBox = { id: string; depth: number; top: number; bottom: number; mid: number; left: number; height: number };
     const boxes: RowBox[] = els
+      .filter((el) => !el.closest('.accordion-closed'))
       .map((el) => {
         const r = el.getBoundingClientRect();
         return {
@@ -171,9 +173,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           bottom: r.bottom,
           mid: r.top + r.height / 2,
           left: r.left,
+          height: r.height,
         };
       })
-      .filter((b) => b.id && b.bottom > cRect.top - 10 && b.top < cRect.bottom + 10);
+      .filter((b) => b.id && b.height > 2 && b.bottom > cRect.top - 10 && b.top < cRect.bottom + 10)
+      .sort((a, b) => a.top - b.top);
 
     if (boxes.length === 0) {
       return { targetId: null, placement: 'end', snapY: sliceY, snapLeft: cRect.left + 20 };
@@ -244,9 +248,26 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       }
     };
 
-    const handleUp = (up: MouseEvent) => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('blur', handleCancel);
+    };
+
+    const handleCancel = () => {
+      cleanup();
+      slicePreviewRef.current = null;
+      setSlicePreview(null);
+      if (activated) {
+        suppressNextContextMenuRef.current = true;
+        setTimeout(() => {
+          suppressNextContextMenuRef.current = false;
+        }, 120);
+      }
+    };
+
+    const handleUp = (up: MouseEvent) => {
+      cleanup();
       const preview = slicePreviewRef.current;
       slicePreviewRef.current = null;
       setSlicePreview(null);
@@ -267,6 +288,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
     window.addEventListener('mousemove', handleMove);
     window.addEventListener('mouseup', handleUp);
+    window.addEventListener('blur', handleCancel);
   };
 
   // Enable mouse wheel scrolling while dragging any task or subtask
@@ -796,15 +818,30 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     }
   };
 
-  const handleSaveTaskRename = (taskId: string) => {
+  const handleSaveTaskRename = (taskId: string, allowEmpty = false) => {
     // Guard against stale blur firing after Backspace already shifted rename focus to previous sibling
     if (renamingTaskIdRef.current !== taskId) return;
     const trimmed = renameTaskValueRef.current.trim();
-    if (trimmed) {
+    if (trimmed || allowEmpty) {
       onRenameTask(taskId, trimmed);
     }
     renamingTaskIdRef.current = null;
     setRenamingTaskId(null);
+  };
+
+  const startRenamingDivider = (divider: Task) => {
+    const label = getDividerLabel(divider);
+    renamingTaskIdRef.current = divider.id;
+    renameTaskValueRef.current = label;
+    setRenamingTaskId(divider.id);
+    setRenameTaskValue(label);
+    setTimeout(() => {
+      const input = document.getElementById(`rename-divider-input-${divider.id}`) as HTMLInputElement | null;
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+    }, 20);
   };
 
   const handleRenameTaskKeyDown = (
@@ -890,6 +927,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           const showAutoCompletedDivider = shouldRenderAutoCompletedDivider(subtasks, subIndex);
 
           if (isDivider) {
+            const dividerLabel = getDividerLabel(st);
+            const isRenamingDivider = renamingTaskId === st.id;
             return (
               <div key={st.id} className="flex flex-col relative">
                 {activeDropPlacement === 'before' && (
@@ -901,7 +940,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 <div
                   data-slice-id={st.id}
                   data-slice-depth={depth}
-                  draggable
+                  draggable={!isRenamingDivider}
                   onDragStart={(e) => handleUniversalDragStart(e, st.id)}
                   onDragOver={(e) => handleUniversalRowDragOver(e, st.id, true)}
                   onDrop={(e) => {
@@ -915,16 +954,65 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSelectTask(selectedTaskId === st.id ? null : st.id);
+                    if (!isRenamingDivider) {
+                      onSelectTask(selectedTaskId === st.id ? null : st.id);
+                    }
                   }}
+                  onContextMenu={(e) => {
+                    if (suppressNextContextMenuRef.current) {
+                      e.preventDefault();
+                      return;
+                    }
+                    e.preventDefault();
+                    e.stopPropagation();
+                    startRenamingDivider(st);
+                  }}
+                  title="Right-click to name divider"
                   style={{ paddingLeft: `${depth * 20 + 8}px` }}
-                  className={`group/div flex items-center gap-2.5 py-2 pr-2.5 rounded-full cursor-grab active:cursor-grabbing transition-opacity ${
+                  className={`group/div flex items-end gap-2.5 py-2 pr-2.5 rounded-2xl cursor-grab active:cursor-grabbing transition-opacity ${
                     isDragging ? 'opacity-30' : ''
                   }`}
                 >
-                  <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
-                  <div className="flex-1 h-[1px] bg-white/25 group-hover/div:bg-white/55 transition-colors" />
-                  <div className="opacity-0 group-hover/div:opacity-100 flex items-center gap-1 transition-opacity shrink-0">
+                  <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0 mb-[-3px]" />
+                  <div className="flex-1 flex flex-col min-w-0">
+                    {isRenamingDivider ? (
+                      <input
+                        id={`rename-divider-input-${st.id}`}
+                        type="text"
+                        autoFocus
+                        spellCheck={false}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        value={renameTaskValue}
+                        placeholder="Divider name..."
+                        onChange={(e) => {
+                          renameTaskValueRef.current = e.target.value;
+                          setRenameTaskValue(e.target.value);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleSaveTaskRename(st.id, true);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            renamingTaskIdRef.current = null;
+                            setRenamingTaskId(null);
+                          }
+                        }}
+                        onBlur={() => handleSaveTaskRename(st.id, true)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-transparent text-left text-[10.5px] font-normal text-white/60 placeholder-white/25 tracking-wide leading-tight mb-1 focus:outline-none w-full max-w-[240px]"
+                      />
+                    ) : dividerLabel ? (
+                      <span className="text-left text-[10.5px] font-normal text-white/30 group-hover/div:text-white/55 tracking-wide leading-tight mb-1 truncate transition-colors">
+                        {dividerLabel}
+                      </span>
+                    ) : null}
+                    <div className="w-full h-[1px] bg-white/25 group-hover/div:bg-white/55 transition-colors" />
+                  </div>
+                  <div className="opacity-0 group-hover/div:opacity-100 flex items-center gap-1 transition-opacity shrink-0 mb-[-5px]">
                     {onMoveTask && (
                       <button
                         type="button"
@@ -1247,16 +1335,16 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       }}
       className={`focus-card-area group/panel relative ${
         isCenterMode
-          ? `w-full flat-panel flex flex-col overflow-hidden select-none z-10 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-              isFocusMode
-                ? 'flat-panel-frameless max-w-[920px] max-h-[85vh] p-8 sm:p-10 rounded-[48px]'
-                : !isLeftOpen && !isRightOpen
-                ? 'max-w-[880px] max-h-[82vh] p-7 sm:p-9 rounded-[46px]'
+          ? `w-full flat-panel flex flex-col overflow-hidden select-none z-10 max-h-[82vh] p-6 sm:p-8 rounded-[44px] transition-[border-color,max-width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              isFocusMode ? 'flat-panel-frameless' : ''
+            } ${
+              !isLeftOpen && !isRightOpen
+                ? 'max-w-[880px]'
                 : !isLeftOpen || !isRightOpen
-                ? 'max-w-[800px] max-h-[80vh] p-6 sm:p-8 rounded-[44px]'
-                : 'max-w-[720px] max-h-[80vh] p-6 sm:p-8 rounded-[44px]'
+                ? 'max-w-[800px]'
+                : 'max-w-[740px]'
             }`
-          : 'w-[clamp(240px,22vw,320px)] max-h-[66vh] h-auto flat-panel rounded-3xl p-5 flex flex-col shrink-0 my-auto overflow-hidden transition-all duration-500 cursor-pointer select-none'
+          : 'w-full max-h-[66vh] h-auto flat-panel rounded-3xl p-5 flex flex-col shrink-0 my-auto overflow-hidden cursor-pointer select-none'
       }`}
     >
       {/* Small swap arrow when hovered on side panel */}
@@ -1311,11 +1399,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             onBlur={handleSaveHeaderRename}
             onClick={(e) => e.stopPropagation()}
             className={`bg-transparent border-b border-white text-center text-white font-normal focus:outline-none w-full max-w-[420px] mx-auto tracking-tight px-2 ${
-              isCenterMode
-                ? isFocusMode
-                  ? 'text-[clamp(30px,3vw,44px)]'
-                  : 'text-[clamp(24px,2.4vw,36px)]'
-                : 'text-sm'
+              isCenterMode ? 'text-[clamp(24px,2.4vw,36px)]' : 'text-sm'
             }`}
           />
         ) : (
@@ -1351,11 +1435,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   onNavigateToCrumb(null);
                 }}
                 className={`text-white/40 hover:text-white/90 transition-colors cursor-pointer truncate max-w-[140px] sm:max-w-[200px] ${
-                  isCenterMode
-                    ? isFocusMode
-                      ? 'text-[clamp(24px,2.4vw,36px)]'
-                      : 'text-[clamp(20px,2vw,30px)]'
-                    : 'text-xs'
+                  isCenterMode ? 'text-[clamp(20px,2vw,30px)]' : 'text-xs'
                 }`}
               >
                 {activeListName || 'Tasks'}
@@ -1373,11 +1453,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 }}
                 title="Click or right-click to rename"
                 className={`font-normal text-white tracking-tight break-words whitespace-normal px-2 animate-list-switch cursor-pointer transition-colors duration-150 hover:text-white/80 ${
-                  isCenterMode
-                    ? isFocusMode
-                      ? 'text-[clamp(32px,3.2vw,46px)]'
-                      : 'text-[clamp(26px,2.6vw,38px)]'
-                    : 'text-sm text-white/70'
+                  isCenterMode ? 'text-[clamp(26px,2.6vw,38px)]' : 'text-sm text-white/70'
                 }`}
               >
                 {activeListName || 'Tasks'}
@@ -1396,11 +1472,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       onNavigateToCrumb(crumb.id);
                     }}
                     className={`text-white/40 hover:text-white/90 transition-colors cursor-pointer truncate max-w-[140px] sm:max-w-[200px] ${
-                      isCenterMode
-                        ? isFocusMode
-                          ? 'text-[clamp(24px,2.4vw,36px)]'
-                          : 'text-[clamp(20px,2vw,30px)]'
-                        : 'text-xs'
+                      isCenterMode ? 'text-[clamp(20px,2vw,30px)]' : 'text-xs'
                     }`}
                   >
                     {crumb.title}
@@ -1424,11 +1496,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   }}
                   title="Click or right-click to rename"
                   className={`font-normal text-white tracking-tight break-words whitespace-normal px-1 animate-list-switch cursor-pointer transition-colors duration-150 hover:text-white/80 ${
-                    isCenterMode
-                      ? isFocusMode
-                        ? 'text-[clamp(30px,3vw,44px)]'
-                        : 'text-[clamp(24px,2.4vw,36px)]'
-                      : 'text-sm'
+                    isCenterMode ? 'text-[clamp(24px,2.4vw,36px)]' : 'text-sm'
                   }`}
                 >
                   {currentDrilledTask.title}
@@ -1536,6 +1604,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               isDrilledDown && shouldRenderAutoCompletedDivider(tasks, taskIndex);
 
             if (isDivider) {
+              const dividerLabel = getDividerLabel(task);
+              const isRenamingDivider = renamingTaskId === task.id;
               return (
                 <div
                   key={task.id}
@@ -1549,7 +1619,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   <div
                     data-slice-id={task.id}
                     data-slice-depth={0}
-                    draggable
+                    draggable={!isRenamingDivider}
                     onDragStart={(e) => handleUniversalDragStart(e, task.id)}
                     onDragOver={(e) => handleUniversalRowDragOver(e, task.id, true)}
                     onDrop={(e) => {
@@ -1563,14 +1633,63 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSelectTask(selectedTaskId === task.id ? null : task.id);
+                      if (!isRenamingDivider) {
+                        onSelectTask(selectedTaskId === task.id ? null : task.id);
+                      }
                     }}
-                    className={`group/div flex items-center gap-3 ${
+                    onContextMenu={(e) => {
+                      if (suppressNextContextMenuRef.current) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.preventDefault();
+                      e.stopPropagation();
+                      startRenamingDivider(task);
+                    }}
+                    title="Right-click to name divider"
+                    className={`group/div flex items-end gap-3 ${
                       isCenterMode ? 'py-2.5 px-5 sm:px-6' : 'py-2 px-3'
-                    } rounded-full cursor-grab active:cursor-grabbing`}
+                    } rounded-2xl cursor-grab active:cursor-grabbing`}
                   >
-                    <div className="flex-1 h-[1px] bg-white/30 group-hover/div:bg-white/60 transition-colors" />
-                    <div className="opacity-0 group-hover/div:opacity-100 flex items-center gap-1 transition-opacity shrink-0">
+                    <div className="flex-1 flex flex-col min-w-0">
+                      {isRenamingDivider ? (
+                        <input
+                          id={`rename-divider-input-${task.id}`}
+                          type="text"
+                          autoFocus
+                          spellCheck={false}
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          value={renameTaskValue}
+                          placeholder="Divider name..."
+                          onChange={(e) => {
+                            renameTaskValueRef.current = e.target.value;
+                            setRenameTaskValue(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleSaveTaskRename(task.id, true);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              renamingTaskIdRef.current = null;
+                              setRenamingTaskId(null);
+                            }
+                          }}
+                          onBlur={() => handleSaveTaskRename(task.id, true)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="bg-transparent text-left text-[11px] font-normal text-white/60 placeholder-white/25 tracking-wide leading-tight mb-1.5 focus:outline-none w-full max-w-[280px]"
+                        />
+                      ) : dividerLabel ? (
+                        <span className="text-left text-[11px] font-normal text-white/35 group-hover/div:text-white/55 tracking-wide leading-tight mb-1.5 truncate transition-colors">
+                          {dividerLabel}
+                        </span>
+                      ) : null}
+                      <div className="w-full h-[1px] bg-white/30 group-hover/div:bg-white/60 transition-colors" />
+                    </div>
+                    <div className="opacity-0 group-hover/div:opacity-100 flex items-center gap-1 transition-opacity shrink-0 mb-[-6px]">
                       {onMoveTask && (
                         <button
                           type="button"

@@ -120,9 +120,10 @@ export function normalizeTask(t: any, defaultListId?: string): Task {
   const validListId = typeof defaultListId === 'string' ? defaultListId : 'list-work';
   const listId = t?.listId ? String(t.listId) : validListId;
   const isDivider = t?.type === 'divider';
+  const rawTitle = typeof t?.title === 'string' ? t.title : '';
   const base: Task = {
     id,
-    title: isDivider ? '---' : typeof t?.title === 'string' ? t.title : '',
+    title: isDivider ? (rawTitle.trim() === '---' ? '' : rawTitle) : rawTitle,
     completed: isDivider ? false : Boolean(t?.completed),
     listId,
     notes: isDivider ? '' : typeof t?.notes === 'string' ? t.notes : '',

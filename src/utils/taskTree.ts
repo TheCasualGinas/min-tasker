@@ -26,10 +26,16 @@ export function isDividerTask(task: Task | null | undefined): boolean {
   return Boolean(task && task.type === 'divider');
 }
 
-export function createDivider(listId: string): Task {
+export function getDividerLabel(task: Task | null | undefined): string {
+  if (!task || !isDividerTask(task)) return '';
+  const trimmed = (task.title || '').trim();
+  return trimmed === '---' ? '' : trimmed;
+}
+
+export function createDivider(listId: string, label = ''): Task {
   return {
     id: `divider-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    title: '---',
+    title: label.trim(),
     completed: false,
     listId,
     notes: '',
@@ -37,6 +43,133 @@ export function createDivider(listId: string): Task {
     createdAt: new Date().toISOString(),
     type: 'divider',
   };
+}
+
+/**
+ * Extracts a leading numeric prefix from a task title (e.g. "1. Foo", "2) Bar", "10 - Baz", "1.2 Sub", "3 Task").
+ * Returns null if the title does not begin with a standalone number (e.g. "3D modeling", "24h stream").
+ */
+export function extractLeadingNumber(title: string | null | undefined): number[] | null {
+  if (!title) return null;
+  const match = title.match(/^\s*(\d+(?:\.\d+)*)(?:\s*[.):\-–—]\s*|\s+|$)/);
+  if (!match) return null;
+  const parts = match[1].split('.').map((p) => Number.parseInt(p, 10));
+  if (parts.some((n) => Number.isNaN(n))) return null;
+  return parts;
+}
+
+function compareNumberParts(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return a.length - b.length;
+}
+
+/**
+ * Stable-sorts numbered tasks in natural ascending order (1 -> 2 -> 10, duplicates keep original order)
+ * within each section delimited by manual Divider items. Unnumbered tasks keep their exact relative order.
+ */
+export function sortTasksByLeadingNumber(items: Task[]): Task[] {
+  if (items.length <= 1) return items;
+
+  const sortChunk = (chunk: Task[]): Task[] => {
+    if (chunk.length <= 1) return chunk;
+    const numbered: { task: Task; parts: number[]; idx: number }[] = [];
+    const unnumbered: Task[] = [];
+    for (let i = 0; i < chunk.length; i++) {
+      const task = chunk[i];
+      const parts = extractLeadingNumber(task.title);
+      if (parts) {
+        numbered.push({ task, parts, idx: i });
+      } else {
+        unnumbered.push(task);
+      }
+    }
+    if (numbered.length === 0) return chunk;
+    numbered.sort((a, b) => {
+      const diff = compareNumberParts(a.parts, b.parts);
+      return diff !== 0 ? diff : a.idx - b.idx;
+    });
+    return [...numbered.map((n) => n.task), ...unnumbered];
+  };
+
+  const result: Task[] = [];
+  let currentChunk: Task[] = [];
+  for (const item of items) {
+    if (isDividerTask(item)) {
+      if (currentChunk.length > 0) {
+        result.push(...sortChunk(currentChunk));
+        currentChunk = [];
+      }
+      result.push(item);
+    } else {
+      currentChunk.push(item);
+    }
+  }
+  if (currentChunk.length > 0) {
+    result.push(...sortChunk(currentChunk));
+  }
+  return result;
+}
+
+/**
+ * Sorts top-level tasks belonging to `listId` by leading number while keeping other lists untouched.
+ */
+export function sortListTasksByLeadingNumber(allTasks: Task[], listId: string): Task[] {
+  const indices: number[] = [];
+  const listTasks: Task[] = [];
+  for (let i = 0; i < allTasks.length; i++) {
+    if (allTasks[i].listId === listId) {
+      indices.push(i);
+      listTasks.push(allTasks[i]);
+    }
+  }
+  if (listTasks.length <= 1) return allTasks;
+  const sorted = sortTasksByLeadingNumber(listTasks);
+  const next = [...allTasks];
+  for (let i = 0; i < indices.length; i++) {
+    next[indices[i]] = sorted[i];
+  }
+  return next;
+}
+
+/**
+ * Sorts the immediate sibling scope of `taskId` (either its top-level list or its parent's subtasks).
+ */
+export function sortSiblingScopeInTree(allTasks: Task[], taskId: string): Task[] {
+  const ctx = findSiblingContext(allTasks, taskId);
+  if (!ctx) return allTasks;
+  if (ctx.parentId === null) {
+    return sortListTasksByLeadingNumber(allTasks, ctx.listId);
+  }
+  return updateTaskInTree(allTasks, ctx.parentId, (parent) => ({
+    ...parent,
+    subtasks: sortSubtasksByCompletion(parent.subtasks || []),
+  }));
+}
+
+/**
+ * Recursively normalizes numeric ordering across all lists and nested subtasks (respecting dividers and completion split).
+ */
+export function sortAllTasksByLeadingNumber(allTasks: Task[]): Task[] {
+  const sortSubtree = (task: Task): Task => {
+    if (isDividerTask(task) || !task.subtasks || task.subtasks.length === 0) return task;
+    return {
+      ...task,
+      subtasks: sortSubtasksByCompletion(task.subtasks.map(sortSubtree)),
+    };
+  };
+
+  let next = allTasks.map(sortSubtree);
+  const seenLists = new Set<string>();
+  for (const t of next) {
+    if (t.listId && !seenLists.has(t.listId)) {
+      seenLists.add(t.listId);
+      next = sortListTasksByLeadingNumber(next, t.listId);
+    }
+  }
+  return next;
 }
 
 export function formatTimestamp(date: Date = new Date()): string {
@@ -50,7 +183,8 @@ export function formatTimestamp(date: Date = new Date()): string {
 
 /**
  * Inside a subtask list, keeps incomplete subtasks (and manual dividers) at the top
- * and pushes completed subtasks to the bottom.
+ * and pushes completed subtasks to the bottom. Numbered tasks sort naturally in BOTH groups
+ * (preserving duplicate numbers and manual divider sections).
  */
 export function sortSubtasksByCompletion(subtasks: Task[], movedTaskId?: string): Task[] {
   const active: Task[] = [];
@@ -64,16 +198,19 @@ export function sortSubtasksByCompletion(subtasks: Task[], movedTaskId?: string)
     }
   }
 
-  // If a task was just marked completed, place it right at the top of the completed section
+  // If an unnumbered task was just marked completed, place it at the top of the unnumbered completed section
   if (movedTaskId) {
     const doneIdx = done.findIndex((t) => t.id === movedTaskId);
-    if (doneIdx > 0) {
+    if (doneIdx > 0 && !extractLeadingNumber(done[doneIdx].title)) {
       const [item] = done.splice(doneIdx, 1);
       done.unshift(item);
     }
   }
 
-  return [...active, ...done];
+  const sortedActive = sortTasksByLeadingNumber(active);
+  const sortedDone = sortTasksByLeadingNumber(done);
+
+  return [...sortedActive, ...sortedDone];
 }
 
 /**
