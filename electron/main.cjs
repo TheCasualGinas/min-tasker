@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 let autoUpdater = null;
@@ -426,10 +426,67 @@ function applyZoomFactor(nextFactor, notifyRenderer = true) {
   return clamped;
 }
 
+function getSavedWindowBounds() {
+  const cfg = readConfig();
+  const saved = cfg.windowBounds;
+  const fallback = { width: 1240, height: 820, isMaximized: false };
+  if (!saved || typeof saved !== 'object') return fallback;
+
+  const width = typeof saved.width === 'number' && saved.width >= 780 ? Math.round(saved.width) : 1240;
+  const height = typeof saved.height === 'number' && saved.height >= 520 ? Math.round(saved.height) : 820;
+  const isMaximized = Boolean(saved.isMaximized);
+
+  if (typeof saved.x === 'number' && typeof saved.y === 'number') {
+    const x = Math.round(saved.x);
+    const y = Math.round(saved.y);
+    const displays = screen.getAllDisplays();
+    const isVisible = displays.some((d) => {
+      const area = d.workArea;
+      return x < area.x + area.width - 80 && x + width > area.x + 80 && y < area.y + area.height - 60 && y + height > area.y + 40;
+    });
+    if (isVisible) {
+      return { width, height, x, y, isMaximized };
+    }
+  }
+  return { width, height, isMaximized };
+}
+
+let saveWindowBoundsTimer = null;
+function persistWindowBounds(immediate = false) {
+  const saveNow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const isMaximized = mainWindow.isMaximized();
+    const bounds = isMaximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    if (!bounds || bounds.width < 780 || bounds.height < 520) return;
+    writeConfig({
+      windowBounds: {
+        x: Math.round(bounds.x),
+        y: Math.round(bounds.y),
+        width: Math.round(bounds.width),
+        height: Math.round(bounds.height),
+        isMaximized,
+      },
+    });
+  };
+  if (saveWindowBoundsTimer) {
+    clearTimeout(saveWindowBoundsTimer);
+    saveWindowBoundsTimer = null;
+  }
+  if (immediate) {
+    saveNow();
+  } else {
+    saveWindowBoundsTimer = setTimeout(saveNow, 250);
+  }
+}
+
 function createWindow() {
+  const savedBounds = getSavedWindowBounds();
   mainWindow = new BrowserWindow({
-    width: 1240,
-    height: 820,
+    width: savedBounds.width,
+    height: savedBounds.height,
+    ...(typeof savedBounds.x === 'number' && typeof savedBounds.y === 'number'
+      ? { x: savedBounds.x, y: savedBounds.y }
+      : {}),
     minWidth: 780,
     minHeight: 520,
     backgroundColor: '#000000',
@@ -525,6 +582,9 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.setMenuBarVisibility(false);
+    if (savedBounds.isMaximized) {
+      mainWindow.maximize();
+    }
     mainWindow.show();
   });
 
@@ -532,12 +592,26 @@ function createWindow() {
     checkAndSyncFromDisk(false);
   });
 
+  mainWindow.on('resize', () => {
+    persistWindowBounds(false);
+  });
+
+  mainWindow.on('move', () => {
+    persistWindowBounds(false);
+  });
+
   mainWindow.on('maximize', () => {
+    persistWindowBounds(true);
     mainWindow.webContents.invalidate();
   });
 
   mainWindow.on('unmaximize', () => {
+    persistWindowBounds(true);
     mainWindow.webContents.invalidate();
+  });
+
+  mainWindow.on('close', () => {
+    persistWindowBounds(true);
   });
 
   mainWindow.on('closed', () => {

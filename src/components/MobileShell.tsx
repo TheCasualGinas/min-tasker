@@ -27,6 +27,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { Task, TaskList } from '../types';
+import { patchViewState, saveTaskScrollTop } from '../utils/storage';
 import { LShapeIcon, FullViewIcon } from './CenterTaskView';
 import { ObsidianEditor, ObsidianEditorHandle } from './ObsidianEditor';
 import {
@@ -48,6 +49,14 @@ interface MobileShellProps {
   selectedTaskForNote: Task | null;
   isTaskExplicitlySelected: boolean;
   drillDownTasks: Task[];
+  expandedTaskIds?: Set<string>;
+  onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
+  drawerExpandedIds?: Set<string>;
+  onDrawerExpandedIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
+  initialScrollTop?: number;
+  initialNoteSheetMode?: NoteSheetMode;
+  initialListsOpen?: boolean;
+  initialListsFullscreen?: boolean;
   canUndo: boolean;
   copiedTask?: Task | null;
   actionToast?: string | null;
@@ -113,6 +122,14 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   selectedTaskForNote,
   isTaskExplicitlySelected,
   drillDownTasks,
+  expandedTaskIds: expandedTaskIdsProp,
+  onExpandedTaskIdsChange,
+  drawerExpandedIds: drawerExpandedIdsProp,
+  onDrawerExpandedIdsChange,
+  initialScrollTop = 0,
+  initialNoteSheetMode,
+  initialListsOpen,
+  initialListsFullscreen,
   canUndo,
   copiedTask = null,
   actionToast = null,
@@ -148,11 +165,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onChooseDataFolder,
   onRefreshData,
 }) => {
-  // Drawers & Sheets
-  const [isListsOpen, setIsListsOpen] = useState(false);
-  const [isListsFullscreen, setIsListsFullscreen] = useState(false);
-  const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>('closed');
-  const [appVersion, setAppVersion] = useState<string>('1.0.9');
+  // Drawers & Sheets (restored from last view state across restarts)
+  const [isListsOpen, setIsListsOpen] = useState<boolean>(() => Boolean(initialListsOpen));
+  const [isListsFullscreen, setIsListsFullscreen] = useState<boolean>(() => Boolean(initialListsFullscreen));
+  const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
+    initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
+  );
+  const [appVersion, setAppVersion] = useState<string>('1.0.10');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -253,9 +272,23 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     updateState.status === 'downloaded' ||
     updateState.status === 'permission-required';
 
-  // Expanded trees: main task view + Lists drawer nested tree
-  const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(new Set());
-  const [drawerExpandedIds, setDrawerExpandedIds] = useState<Set<string>>(new Set());
+  // Expanded trees: main task view + Lists drawer nested tree (controlled by App for persistence across restarts)
+  const [localExpandedTaskIds, setLocalExpandedTaskIds] = useState<Set<string>>(new Set());
+  const expandedTaskIds = expandedTaskIdsProp ?? localExpandedTaskIds;
+  const setExpandedTaskIds = onExpandedTaskIdsChange ?? setLocalExpandedTaskIds;
+
+  const [localDrawerExpandedIds, setLocalDrawerExpandedIds] = useState<Set<string>>(new Set());
+  const drawerExpandedIds = drawerExpandedIdsProp ?? localDrawerExpandedIds;
+  const setDrawerExpandedIds = onDrawerExpandedIdsChange ?? setLocalDrawerExpandedIds;
+
+  // Persist Mobile Note sheet & Lists drawer open/fullscreen state across restarts
+  useEffect(() => {
+    patchViewState({
+      mobileNoteSheetMode: noteSheetMode,
+      mobileListsOpen: isListsOpen,
+      mobileListsFullscreen: isListsFullscreen,
+    });
+  }, [noteSheetMode, isListsOpen, isListsFullscreen]);
 
   // Task action & rename states
   const [activeActionTaskId, setActiveActionTaskId] = useState<string | null>(null);
@@ -374,9 +407,89 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
   };
 
-  // Auto-scroll task list down when new tasks are added
+  // Restore saved scroll position once on startup & persist scrollTop on scroll/background/exit
+  const streamScopeKey = `${activeListId || ''}::${currentDrilledTask?.id || ''}`;
+  const prevStreamScopeKeyRef = useRef(streamScopeKey);
+  const hasRestoredScrollRef = useRef(false);
+  const userScrolledRef = useRef(false);
+  const ignoreScrollUntilRef = useRef(0);
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingScrollTopRef = useRef<number | null>(null);
+
+  const flushPendingScrollSave = () => {
+    if (scrollSaveTimerRef.current) {
+      clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    if (pendingScrollTopRef.current !== null) {
+      saveTaskScrollTop(pendingScrollTopRef.current);
+      pendingScrollTopRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (hasRestoredScrollRef.current) return;
+    hasRestoredScrollRef.current = true;
+    const targetScroll = initialScrollTop || 0;
+    if (targetScroll <= 0) return;
+
+    const applyInstantScroll = () => {
+      if (userScrolledRef.current) return;
+      const el = taskStreamRef.current;
+      if (!el) return;
+      ignoreScrollUntilRef.current = Date.now() + 80;
+      const prevBehavior = el.style.scrollBehavior;
+      el.style.scrollBehavior = 'auto';
+      el.scrollTop = targetScroll;
+      el.style.scrollBehavior = prevBehavior;
+    };
+
+    const rafId = requestAnimationFrame(applyInstantScroll);
+    const settleTimer = setTimeout(applyInstantScroll, 100);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(settleTimer);
+    };
+  }, [initialScrollTop]);
+
+  useEffect(() => {
+    const handleVisibilityOrExit = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingScrollSave();
+      }
+    };
+    const handlePageHide = () => {
+      flushPendingScrollSave();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrExit);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrExit);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+      flushPendingScrollSave();
+    };
+  }, []);
+
+  // Auto-scroll task list down when new tasks are added (skip when switching lists or drilling in/out)
   const prevScopeCountRef = useRef(scopeTasks.length);
   useEffect(() => {
+    if (prevStreamScopeKeyRef.current !== streamScopeKey) {
+      prevStreamScopeKeyRef.current = streamScopeKey;
+      prevScopeCountRef.current = scopeTasks.length;
+      userScrolledRef.current = true;
+      pendingScrollTopRef.current = null;
+      if (scrollSaveTimerRef.current) {
+        clearTimeout(scrollSaveTimerRef.current);
+        scrollSaveTimerRef.current = null;
+      }
+      if (taskStreamRef.current) {
+        taskStreamRef.current.scrollTop = 0;
+      }
+      saveTaskScrollTop(0);
+      return;
+    }
     if (scopeTasks.length > prevScopeCountRef.current && taskStreamRef.current) {
       const container = taskStreamRef.current;
       setTimeout(() => {
@@ -384,7 +497,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       }, 60);
     }
     prevScopeCountRef.current = scopeTasks.length;
-  }, [scopeTasks.length]);
+  }, [scopeTasks.length, streamScopeKey]);
 
   // Open inline subtask input directly under target task (triggered by ↳ / Shift+Enter)
   const openInlineSubtaskInput = (parentTaskId: string) => {
@@ -2087,6 +2200,16 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
         <main
           ref={taskStreamRef}
+          onScroll={(e) => {
+            if (Date.now() < ignoreScrollUntilRef.current) return;
+            const top = e.currentTarget.scrollTop;
+            userScrolledRef.current = true;
+            pendingScrollTopRef.current = top;
+            if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current);
+            scrollSaveTimerRef.current = setTimeout(() => {
+              flushPendingScrollSave();
+            }, 140);
+          }}
           onClick={() => {
             setActiveActionTaskId(null);
             if (selectedTaskId) onSelectTask(null);

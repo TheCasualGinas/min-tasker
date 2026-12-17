@@ -34,6 +34,56 @@ declare global {
 
 const STORAGE_KEY_TASKS = 'mintasker_tasks_v1';
 const STORAGE_KEY_LISTS = 'mintasker_lists_v1';
+const STORAGE_KEY_VIEW_STATE = 'mintasker_view_state_v1';
+
+export type PersistedPanelSlot = 'tasks' | 'notes' | 'lists';
+
+export interface PersistedViewState {
+  activeListId?: string;
+  selectedTaskId?: string | null;
+  drillDownPath?: string[];
+  expandedTaskIds?: string[];
+  drawerExpandedIds?: string[];
+  centerPanel?: PersistedPanelSlot;
+  leftPanel?: PersistedPanelSlot;
+  rightPanel?: PersistedPanelSlot;
+  isLeftOpen?: boolean;
+  isRightOpen?: boolean;
+  isFocusMode?: boolean;
+  taskScrollTop?: number;
+  mobileNoteSheetMode?: 'closed' | 'half' | 'full';
+  mobileListsOpen?: boolean;
+  mobileListsFullscreen?: boolean;
+}
+
+export function loadViewState(): PersistedViewState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_VIEW_STATE);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as PersistedViewState;
+  } catch {
+    return {};
+  }
+}
+
+export function saveViewState(state: PersistedViewState): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_VIEW_STATE, JSON.stringify(state));
+  } catch {}
+}
+
+export function patchViewState(partial: Partial<PersistedViewState>): void {
+  try {
+    const current = loadViewState();
+    localStorage.setItem(STORAGE_KEY_VIEW_STATE, JSON.stringify({ ...current, ...partial }));
+  } catch {}
+}
+
+export function saveTaskScrollTop(scrollTop: number): void {
+  patchViewState({ taskScrollTop: Math.max(0, Math.round(scrollTop)) });
+}
 
 export const INITIAL_LISTS: TaskList[] = [
   { id: 'list-work', name: 'Work', description: 'Work Objectives:\n• Launch Min Tasker portable\n• Multi-device sync configuration\n• Daily focus stream' },

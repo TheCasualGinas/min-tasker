@@ -9,7 +9,17 @@ import { VaultSetupView } from './components/VaultSetupView';
 import { MobileShell } from './components/MobileShell';
 import { MoveTaskModal } from './components/MoveTaskModal';
 import { Task, TaskList, SubTask } from './types';
-import { loadTasks, loadLists, saveTasks, saveLists, persistToDisk, normalizeTask, normalizeList } from './utils/storage';
+import {
+  loadTasks,
+  loadLists,
+  saveTasks,
+  saveLists,
+  persistToDisk,
+  normalizeTask,
+  normalizeList,
+  loadViewState,
+  patchViewState,
+} from './utils/storage';
 import {
   COMPLETED_LIST_ID,
   isCompletedList,
@@ -71,7 +81,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.9');
+  const [version, setVersion] = useState<string>('1.0.10');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -316,9 +326,15 @@ interface HistorySnapshot {
 }
 
 export const App: React.FC = () => {
+  const initialViewRef = useRef(loadViewState());
+  const initialView = initialViewRef.current;
+
   const [tasks, setTasks] = useState<Task[]>(() => loadTasks());
   const [lists, setLists] = useState<TaskList[]>(() => ensureCompletedList(loadLists()));
   const [activeListId, setActiveListId] = useState<string>(() => {
+    if (typeof initialView.activeListId === 'string' && initialView.activeListId) {
+      return initialView.activeListId;
+    }
     const loaded = ensureCompletedList(loadLists());
     const firstNormal = loaded.find((l) => !isCompletedList(l));
     return firstNormal ? firstNormal.id : loaded.length > 0 ? loaded[0].id : '';
@@ -338,18 +354,63 @@ export const App: React.FC = () => {
   activeListIdRef.current = activeListId;
 
   // Selected task (null means viewing active list description or drilled task)
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(() =>
+    typeof initialView.selectedTaskId === 'string' ? initialView.selectedTaskId : null
+  );
   const [searchQuery, setSearchQuery] = useState('');
 
   // Drill-down path (infinite task hierarchy: stack of task IDs)
-  const [drillDownPath, setDrillDownPath] = useState<string[]>([]);
+  const [drillDownPath, setDrillDownPath] = useState<string[]>(() =>
+    Array.isArray(initialView.drillDownPath)
+      ? initialView.drillDownPath.filter((id): id is string => typeof id === 'string')
+      : []
+  );
   const drillDownPathRef = useRef<string[]>(drillDownPath);
   drillDownPathRef.current = drillDownPath;
 
-  // 3-Panel Swapping Carousel
-  const [centerPanel, setCenterPanel] = useState<PanelSlot>('tasks');
-  const [leftPanel, setLeftPanel] = useState<PanelSlot>('lists');
-  const [rightPanel, setRightPanel] = useState<PanelSlot>('notes');
+  // Expanded tasks/subtasks state (persisted across restarts on all platforms!)
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(
+    () =>
+      new Set(
+        Array.isArray(initialView.expandedTaskIds)
+          ? initialView.expandedTaskIds.filter((id): id is string => typeof id === 'string')
+          : []
+      )
+  );
+
+  // Mobile Lists drawer expanded tree nodes (persisted across restarts)
+  const [drawerExpandedIds, setDrawerExpandedIds] = useState<Set<string>>(
+    () =>
+      new Set(
+        Array.isArray(initialView.drawerExpandedIds)
+          ? initialView.drawerExpandedIds.filter((id): id is string => typeof id === 'string')
+          : []
+      )
+  );
+
+  // 3-Panel Swapping Carousel (validated permutation restored from saved view)
+  const initialPanels = (() => {
+    const valid: PanelSlot[] = ['tasks', 'notes', 'lists'];
+    const c = initialView.centerPanel;
+    const l = initialView.leftPanel;
+    const r = initialView.rightPanel;
+    if (
+      c &&
+      l &&
+      r &&
+      valid.includes(c) &&
+      valid.includes(l) &&
+      valid.includes(r) &&
+      new Set([c, l, r]).size === 3
+    ) {
+      return { center: c, left: l, right: r };
+    }
+    return { center: 'tasks' as PanelSlot, left: 'lists' as PanelSlot, right: 'notes' as PanelSlot };
+  })();
+
+  const [centerPanel, setCenterPanel] = useState<PanelSlot>(initialPanels.center);
+  const [leftPanel, setLeftPanel] = useState<PanelSlot>(initialPanels.left);
+  const [rightPanel, setRightPanel] = useState<PanelSlot>(initialPanels.right);
 
   const swapLeftWithCenter = () => {
     setCenterPanel(leftPanel);
@@ -362,11 +423,17 @@ export const App: React.FC = () => {
   };
 
   // Collapsible panels
-  const [isLeftOpen, setIsLeftOpen] = useState(true);
-  const [isRightOpen, setIsRightOpen] = useState(true);
+  const [isLeftOpen, setIsLeftOpen] = useState<boolean>(() =>
+    typeof initialView.isLeftOpen === 'boolean' ? initialView.isLeftOpen : true
+  );
+  const [isRightOpen, setIsRightOpen] = useState<boolean>(() =>
+    typeof initialView.isRightOpen === 'boolean' ? initialView.isRightOpen : true
+  );
 
   // Focus Mode
-  const [isFocusMode, setIsFocusMode] = useState(false);
+  const [isFocusMode, setIsFocusMode] = useState<boolean>(() =>
+    typeof initialView.isFocusMode === 'boolean' ? initialView.isFocusMode : false
+  );
   const lastKeyRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
 
   // Copy/Paste task clipboard + Move Task To modal + subtle transient toast
@@ -551,6 +618,14 @@ export const App: React.FC = () => {
     setActiveListId(starterLists[0].id);
     setSelectedTaskId(null);
     setDrillDownPath([]);
+    setExpandedTaskIds(new Set());
+    setDrawerExpandedIds(new Set());
+    patchViewState({
+      taskScrollTop: 0,
+      mobileNoteSheetMode: 'closed',
+      mobileListsOpen: false,
+      mobileListsFullscreen: false,
+    });
     setPast([]);
     setFuture([]);
     persistToDisk(starterTasks, starterLists);
@@ -562,6 +637,14 @@ export const App: React.FC = () => {
     setFuture([]);
     setSelectedTaskId(null);
     setDrillDownPath([]);
+    setExpandedTaskIds(new Set());
+    setDrawerExpandedIds(new Set());
+    patchViewState({
+      taskScrollTop: 0,
+      mobileNoteSheetMode: 'closed',
+      mobileListsOpen: false,
+      mobileListsFullscreen: false,
+    });
 
     if (window.electronAPI?.loadLocalData) {
       const diskData = await window.electronAPI.loadLocalData();
@@ -577,7 +660,7 @@ export const App: React.FC = () => {
     setVaultStatus('ready');
   };
 
-  // On mount: check if a data folder (Vault) is already configured; if so, load it automatically
+  // On mount: check if a data folder (Vault) is already configured; if so, load it and preserve remembered view!
   useEffect(() => {
     let mounted = true;
     if (window.electronAPI?.getDataDirStatus) {
@@ -593,7 +676,7 @@ export const App: React.FC = () => {
         if (!mounted) return;
         isDiskHydratedRef.current = true;
         if (diskData && Array.isArray(diskData.lists) && diskData.lists.length > 0) {
-          applyDiskData(diskData, false);
+          applyDiskData(diskData, true);
         } else {
           initializeFreshVaultState();
         }
@@ -604,7 +687,7 @@ export const App: React.FC = () => {
         if (!mounted) return;
         isDiskHydratedRef.current = true;
         if (diskData && Array.isArray(diskData.lists) && diskData.lists.length > 0) {
-          applyDiskData(diskData, false);
+          applyDiskData(diskData, true);
         } else {
           persistToDisk(tasksRef.current, listsRef.current);
         }
@@ -626,12 +709,45 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Ensure activeList always points to a valid list
+  // Ensure activeList always points to a valid list (only after disk vault finishes loading!)
   useEffect(() => {
+    if (vaultStatus !== 'ready' || !isDiskHydratedRef.current) return;
     if (lists.length > 0 && !lists.some((l) => l.id === activeListId)) {
-      setActiveListId(lists[0].id);
+      const firstNormal = lists.find((l) => !isCompletedList(l));
+      setActiveListId(firstNormal ? firstNormal.id : lists[0].id);
     }
-  }, [lists, activeListId]);
+  }, [lists, activeListId, vaultStatus]);
+
+  // Persist complete view state (active list, drill-down view, expanded tasks, panels, focus mode) across restarts on all platforms
+  useEffect(() => {
+    if (vaultStatus !== 'ready' || !isDiskHydratedRef.current) return;
+    patchViewState({
+      activeListId,
+      selectedTaskId,
+      drillDownPath,
+      expandedTaskIds: Array.from(expandedTaskIds),
+      drawerExpandedIds: Array.from(drawerExpandedIds),
+      centerPanel,
+      leftPanel,
+      rightPanel,
+      isLeftOpen,
+      isRightOpen,
+      isFocusMode,
+    });
+  }, [
+    vaultStatus,
+    activeListId,
+    selectedTaskId,
+    drillDownPath,
+    expandedTaskIds,
+    drawerExpandedIds,
+    centerPanel,
+    leftPanel,
+    rightPanel,
+    isLeftOpen,
+    isRightOpen,
+    isFocusMode,
+  ]);
 
   // Sync to disk folder and localStorage whenever tasks or lists change
   useEffect(() => {
@@ -1094,15 +1210,19 @@ export const App: React.FC = () => {
     ? drillDownTasks[drillDownTasks.length - 1]
     : null;
 
-  // Cleanup drillDownPath if a parent task was deleted
+  // Cleanup drillDownPath & selectedTaskId if a parent/selected task was deleted (only after disk vault hydrates!)
   useEffect(() => {
+    if (vaultStatus !== 'ready' || !isDiskHydratedRef.current) return;
     if (drillDownPath.length > 0) {
       const validIds = drillDownPath.filter((id) => findTaskById(tasks, id) !== null);
       if (validIds.length !== drillDownPath.length) {
         setDrillDownPath(validIds);
       }
     }
-  }, [tasks, drillDownPath]);
+    if (selectedTaskId && findTaskById(tasks, selectedTaskId) === null) {
+      setSelectedTaskId(null);
+    }
+  }, [tasks, drillDownPath, selectedTaskId, vaultStatus]);
 
   // Tasks in current center scope:
   // If drilled down: currentParentTask's subtasks.
@@ -1815,6 +1935,9 @@ export const App: React.FC = () => {
           activeListName={activeListName}
           selectedTaskId={selectedTaskId}
           drillDownTasks={drillDownTasks}
+          expandedTaskIds={expandedTaskIds}
+          onExpandedTaskIdsChange={setExpandedTaskIds}
+          initialScrollTop={initialView.taskScrollTop}
           isFocusMode={isFocusMode}
           isCenterMode={isCenter}
           isLeftOpen={isLeftOpen}
@@ -1910,6 +2033,14 @@ export const App: React.FC = () => {
           selectedTaskForNote={selectedTask}
           isTaskExplicitlySelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
           drillDownTasks={drillDownTasks}
+          expandedTaskIds={expandedTaskIds}
+          onExpandedTaskIdsChange={setExpandedTaskIds}
+          drawerExpandedIds={drawerExpandedIds}
+          onDrawerExpandedIdsChange={setDrawerExpandedIds}
+          initialScrollTop={initialView.taskScrollTop}
+          initialNoteSheetMode={initialView.mobileNoteSheetMode}
+          initialListsOpen={initialView.mobileListsOpen}
+          initialListsFullscreen={initialView.mobileListsFullscreen}
           canUndo={past.length > 0}
           copiedTask={copiedTask}
           actionToast={actionToast}

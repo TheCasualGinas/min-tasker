@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, ListTree, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
+import { saveTaskScrollTop } from '../utils/storage';
 import {
   isDescendantOrSelf,
   DropPlacement,
@@ -48,6 +49,9 @@ interface CenterTaskViewProps {
   activeListName: string;
   selectedTaskId: string | null;
   drillDownTasks?: Task[];
+  expandedTaskIds?: Set<string>;
+  onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
+  initialScrollTop?: number;
   isFocusMode?: boolean;
   isCenterMode?: boolean;
   isLeftOpen?: boolean;
@@ -81,6 +85,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   activeListName,
   selectedTaskId,
   drillDownTasks = [],
+  expandedTaskIds: expandedTaskIdsProp,
+  onExpandedTaskIdsChange,
+  initialScrollTop = 0,
   isFocusMode = false,
   isCenterMode = true,
   isLeftOpen = true,
@@ -406,8 +413,10 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   const newTaskTitleRef = useRef(newTaskTitle);
   newTaskTitleRef.current = newTaskTitle;
 
-  // Set of task IDs whose subtasks are currently expanded in-place
-  const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(new Set());
+  // Set of task IDs whose subtasks are currently expanded in-place (controlled by App for persistence across restarts)
+  const [localExpandedTaskIds, setLocalExpandedTaskIds] = useState<Set<string>>(new Set());
+  const expandedTaskIds = expandedTaskIdsProp ?? localExpandedTaskIds;
+  const setExpandedTaskIds = onExpandedTaskIdsChange ?? setLocalExpandedTaskIds;
 
   // Header Rename state (for either list or current drilled task)
   const [isRenamingHeader, setIsRenamingHeader] = useState(false);
@@ -464,9 +473,86 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     };
   }, [tasks, expandedTaskIds, isCreatingTask, inlineSubtaskTaskId, isDrilledDown, onOverflowChange]);
 
-  // Auto-scroll when new task is added
+  // Restore saved scroll position once on startup & persist scrollTop on scroll/background/exit
+  const streamScopeKey = `${activeListId || ''}::${currentDrilledTask?.id || ''}`;
+  const prevStreamScopeKeyRef = useRef(streamScopeKey);
+  const hasRestoredScrollRef = useRef(false);
+  const userScrolledRef = useRef(false);
+  const ignoreScrollUntilRef = useRef(0);
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingScrollTopRef = useRef<number | null>(null);
+
+  const flushPendingScrollSave = () => {
+    if (scrollSaveTimerRef.current) {
+      clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    if (pendingScrollTopRef.current !== null) {
+      saveTaskScrollTop(pendingScrollTopRef.current);
+      pendingScrollTopRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (hasRestoredScrollRef.current) return;
+    hasRestoredScrollRef.current = true;
+    const targetScroll = initialScrollTop || 0;
+    if (targetScroll <= 0) return;
+
+    const applyInstantScroll = () => {
+      if (userScrolledRef.current) return;
+      const el = taskStreamRef.current;
+      if (!el) return;
+      ignoreScrollUntilRef.current = Date.now() + 80;
+      const prevBehavior = el.style.scrollBehavior;
+      el.style.scrollBehavior = 'auto';
+      el.scrollTop = targetScroll;
+      el.style.scrollBehavior = prevBehavior;
+    };
+
+    const rafId = requestAnimationFrame(applyInstantScroll);
+    const settleTimer = setTimeout(applyInstantScroll, 90);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(settleTimer);
+    };
+  }, [initialScrollTop]);
+
+  useEffect(() => {
+    const handleVisibilityOrExit = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingScrollSave();
+      }
+    };
+    const handlePageHide = () => {
+      flushPendingScrollSave();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrExit);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrExit);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+      flushPendingScrollSave();
+    };
+  }, []);
+
+  // Auto-scroll when new task is added (skip when switching lists or drilling in/out)
   const prevTasksCountRef = useRef(tasks.length);
   useEffect(() => {
+    if (prevStreamScopeKeyRef.current !== streamScopeKey) {
+      prevStreamScopeKeyRef.current = streamScopeKey;
+      prevTasksCountRef.current = tasks.length;
+      userScrolledRef.current = true;
+      pendingScrollTopRef.current = null;
+      if (scrollSaveTimerRef.current) {
+        clearTimeout(scrollSaveTimerRef.current);
+        scrollSaveTimerRef.current = null;
+      }
+      saveTaskScrollTop(0);
+      return;
+    }
     if (tasks.length > prevTasksCountRef.current) {
       setTimeout(() => {
         const rows = taskStreamRef.current?.querySelectorAll('.task-item-row');
@@ -477,7 +563,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       }, 50);
     }
     prevTasksCountRef.current = tasks.length;
-  }, [tasks.length]);
+  }, [tasks.length, streamScopeKey]);
 
   // Listen for direct typing from anywhere to jump into creating a task
   useEffect(() => {
@@ -1355,6 +1441,16 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       <div
         ref={taskStreamRef}
         key={`list-stream-${isDrilledDown ? currentDrilledTask?.id : activeListName}`}
+        onScroll={(e) => {
+          if (Date.now() < ignoreScrollUntilRef.current) return;
+          const top = e.currentTarget.scrollTop;
+          userScrolledRef.current = true;
+          pendingScrollTopRef.current = top;
+          if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current);
+          scrollSaveTimerRef.current = setTimeout(() => {
+            flushPendingScrollSave();
+          }, 140);
+        }}
         onMouseDown={handleStreamRightMouseDown}
         onContextMenu={(e) => {
           if (suppressNextContextMenuRef.current) {
