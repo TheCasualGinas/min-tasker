@@ -62,7 +62,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               className="flex items-center gap-1 p-1 rounded text-white/40 hover:text-white transition text-[10px]"
             >
               <Folder className="w-3 h-3" />
-              <span className="font-mono text-[9px] max-w-[90px] truncate">{dataFolder ? dataFolder.split(/[\\/]/).pop() : 'Sync'}</span>
+              <span className="font-sans text-[10px] max-w-[90px] truncate">{dataFolder ? dataFolder.split(/[\\/]/).pop() : 'Sync'}</span>
             </button>
             <button
               onClick={handleOpenFolder}

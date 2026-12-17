@@ -1,5 +1,10 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import ReactDOM from 'react-dom/client';
+import '@fontsource/plus-jakarta-sans/300.css';
+import '@fontsource/plus-jakarta-sans/400.css';
+import '@fontsource/plus-jakarta-sans/500.css';
+import '@fontsource/plus-jakarta-sans/600.css';
+import '@fontsource/plus-jakarta-sans/700.css';
 import { App } from './App';
 import './index.css';
 
@@ -48,7 +53,7 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
             <p className="text-xs text-white/60 mb-4 leading-relaxed">
               An unexpected error occurred during application startup.
             </p>
-            <pre className="text-[11px] font-mono text-white/50 bg-white/[0.04] p-3 rounded-xl mb-6 text-left overflow-x-auto whitespace-pre-wrap max-h-[160px]">
+            <pre className="text-[11px] font-sans text-white/50 bg-white/[0.04] p-3 rounded-xl mb-6 text-left overflow-x-auto whitespace-pre-wrap max-h-[160px]">
               {this.state.error?.message || String(this.state.error)}
             </pre>
             <div className="flex items-center justify-center gap-3">

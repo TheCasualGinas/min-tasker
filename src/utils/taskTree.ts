@@ -154,3 +154,139 @@ export function createEmptyTask(title: string, listId: string): Task {
     createdAt: new Date().toISOString(),
   };
 }
+
+export interface SiblingContext {
+  siblings: Task[];
+  index: number;
+  parentId: string | null;
+  listId: string;
+}
+
+/**
+ * Finds the sibling array, index, and parentId for a task at any depth.
+ * Top-level tasks are scoped to the task's own listId.
+ */
+export function findSiblingContext(tasks: Task[], taskId: string): SiblingContext | null {
+  const topIdx = tasks.findIndex((t) => t.id === taskId);
+  if (topIdx !== -1) {
+    const target = tasks[topIdx];
+    const listSiblings = tasks.filter((t) => t.listId === target.listId);
+    const indexInList = listSiblings.findIndex((t) => t.id === taskId);
+    return {
+      siblings: listSiblings,
+      index: indexInList,
+      parentId: null,
+      listId: target.listId,
+    };
+  }
+
+  function recurse(nodes: Task[], listId: string): SiblingContext | null {
+    for (const node of nodes) {
+      const children = node.subtasks || [];
+      const idx = children.findIndex((c) => c.id === taskId);
+      if (idx !== -1) {
+        return {
+          siblings: children,
+          index: idx,
+          parentId: node.id,
+          listId: node.listId || listId,
+        };
+      }
+      const found = recurse(children, node.listId || listId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  return recurse(tasks, '');
+}
+
+let cloneCounter = 0;
+
+/**
+ * Deep-clones a task and all nested subtasks with fresh unique IDs and updated listId.
+ */
+export function cloneTaskTreeWithNewIds(task: Task, targetListId: string): Task {
+  cloneCounter = (cloneCounter + 1) % 100000;
+  const now = Date.now();
+  const rand = Math.random().toString(36).slice(2, 6);
+  return {
+    ...task,
+    id: `task-${now}-${cloneCounter}-${rand}`,
+    listId: targetListId,
+    createdAt: new Date().toISOString(),
+    subtasks: (task.subtasks || []).map((st) => cloneTaskTreeWithNewIds(st, targetListId)),
+  };
+}
+
+/**
+ * Recursively updates `listId` on a task and all of its nested subtasks.
+ */
+export function updateSubtreeListId(task: Task, targetListId: string): Task {
+  return {
+    ...task,
+    listId: targetListId,
+    subtasks: (task.subtasks || []).map((st) => updateSubtreeListId(st, targetListId)),
+  };
+}
+
+/**
+ * Returns true if `candidateId` is `ancestorId` itself or a nested descendant of `ancestorId`.
+ */
+export function isDescendantOrSelf(tasks: Task[], ancestorId: string, candidateId: string): boolean {
+  if (ancestorId === candidateId) return true;
+  const ancestor = findTaskById(tasks, ancestorId);
+  if (!ancestor) return false;
+  return findTaskById(ancestor.subtasks || [], candidateId) !== null;
+}
+
+/**
+ * Inserts `newTask` immediately after `afterTaskId` at the exact same nesting level.
+ */
+export function insertTaskAfterInTree(
+  tasks: Task[],
+  afterTaskId: string,
+  newTask: Task
+): { tasks: Task[]; inserted: boolean } {
+  const idx = tasks.findIndex((t) => t.id === afterTaskId);
+  if (idx !== -1) {
+    const next = [...tasks];
+    next.splice(idx + 1, 0, newTask);
+    return { tasks: next, inserted: true };
+  }
+
+  let inserted = false;
+  const next = tasks.map((t) => {
+    if (inserted || !t.subtasks || t.subtasks.length === 0) return t;
+    const res = insertTaskAfterInTree(t.subtasks, afterTaskId, newTask);
+    if (res.inserted) {
+      inserted = true;
+      return { ...t, subtasks: res.tasks };
+    }
+    return t;
+  });
+
+  return { tasks: next, inserted };
+}
+
+/**
+ * Formats a task (with notes and nested subtasks) as clean Markdown for the system clipboard.
+ */
+export function formatTaskAsMarkdown(task: Task, depth = 0): string {
+  const indent = '  '.repeat(depth);
+  const checkbox = task.completed ? '[x]' : '[ ]';
+  const lines: string[] = [`${indent}- ${checkbox} ${task.title}`];
+
+  if (task.notes && task.notes.trim().length > 0) {
+    const noteLines = task.notes.trim().split('\n');
+    for (const line of noteLines) {
+      lines.push(`${indent}  ${line}`);
+    }
+  }
+
+  for (const st of task.subtasks || []) {
+    lines.push(formatTaskAsMarkdown(st, depth + 1));
+  }
+
+  return lines.join('\n');
+}

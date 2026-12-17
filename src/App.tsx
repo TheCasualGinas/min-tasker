@@ -1,21 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Folder, FolderOpen, FolderPlus, ExternalLink } from 'lucide-react';
+import { Folder, FolderOpen, FolderPlus, ExternalLink, ClipboardPaste, X } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
 import { SidebarLists } from './components/SidebarLists';
 import { CenterTaskView } from './components/CenterTaskView';
 import { QuickAddBar } from './components/QuickAddBar';
 import { RightNotesView } from './components/RightNotesView';
 import { VaultSetupView } from './components/VaultSetupView';
+import { MobileShell } from './components/MobileShell';
+import { MoveTaskModal } from './components/MoveTaskModal';
 import { Task, TaskList, SubTask } from './types';
 import { loadTasks, loadLists, saveTasks, saveLists, persistToDisk, normalizeTask, normalizeList } from './utils/storage';
 import {
   findTaskById,
   findTaskPath,
+  findSiblingContext,
   updateTaskInTree,
   deleteTaskInTree,
   addSubtaskInTree,
   reorderTasksInTree,
   createEmptyTask,
+  cloneTaskTreeWithNewIds,
+  updateSubtreeListId,
+  isDescendantOrSelf,
+  insertTaskAfterInTree,
+  formatTaskAsMarkdown,
 } from './utils/taskTree';
 
 // Minimalist clock displayed in Focus Mode (Hour & Minutes only, font-sans)
@@ -52,7 +60,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.3');
+  const [version, setVersion] = useState<string>('1.0.4');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -160,7 +168,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
         <div className="absolute bottom-full left-2 mb-1.5 w-[225px] flat-panel rounded-2xl p-2 flex flex-col gap-1 animate-app-in">
           <div
             title={currentDataDir}
-            className="px-2.5 py-1.5 border-b border-white/10 text-[10px] font-mono text-white/40 truncate"
+            className="px-2.5 py-1.5 border-b border-white/10 text-[11px] font-sans text-white/40 truncate"
           >
             {folderBaseName}
           </div>
@@ -274,7 +282,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
           type="button"
           onClick={handleVersionClick}
           title={isUpdateReady ? 'Click to restart and install update' : 'Click to check for updates'}
-          className={`font-mono text-[11px] tracking-wider transition-all duration-300 cursor-pointer leading-none ${
+          className={`font-sans text-[11px] tracking-wider transition-all duration-300 cursor-pointer leading-none ${
             isUpdateReady || isFolderMenuOpen
               ? 'opacity-75 group-hover/corner:opacity-100 text-white/80 hover:text-white'
               : 'opacity-0 group-hover/corner:opacity-100 text-white/35 hover:text-white/75'
@@ -348,6 +356,35 @@ export const App: React.FC = () => {
   // Focus Mode
   const [isFocusMode, setIsFocusMode] = useState(false);
   const lastKeyRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
+
+  // Copy/Paste task clipboard + Move Task To modal + subtle transient toast
+  const [copiedTask, setCopiedTask] = useState<Task | null>(null);
+  const copiedTaskRef = useRef<Task | null>(copiedTask);
+  copiedTaskRef.current = copiedTask;
+
+  const [movingTaskId, setMovingTaskId] = useState<string | null>(null);
+  const movingTaskIdRef = useRef<string | null>(movingTaskId);
+  movingTaskIdRef.current = movingTaskId;
+
+  const [actionToast, setActionToast] = useState<string | null>(null);
+  const actionToastTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const showActionToast = (message: string) => {
+    setActionToast(message);
+    if (actionToastTimerRef.current) clearTimeout(actionToastTimerRef.current);
+    actionToastTimerRef.current = setTimeout(() => {
+      setActionToast(null);
+    }, 1800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (actionToastTimerRef.current) clearTimeout(actionToastTimerRef.current);
+    };
+  }, []);
+
+  const formatShortTitle = (title: string, maxLen = 28) =>
+    title.length > maxLen ? `${title.slice(0, maxLen).trim()}...` : title;
 
   // Refs to avoid stale closures in global listeners
   const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
@@ -583,10 +620,28 @@ export const App: React.FC = () => {
     setIsRightOpen(true);
   };
 
-  // Global Keyboard Shortcuts (Ctrl+T, Ctrl+L, Double Arrow Keys, ESC, Direct Typing)
+  // Detect Mobile Viewport (< 768px on web/Android, or ?mobile=1 for preview; Desktop Electron stays PC layout when zoomed/resized)
+  const checkIsMobile = () => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mobile') === '1') return true;
+    if (window.electronAPI?.isElectron) return false;
+    return window.innerWidth < 768;
+  };
+  const [isMobile, setIsMobile] = useState<boolean>(checkIsMobile);
+  const isMobileRef = useRef<boolean>(isMobile);
+  isMobileRef.current = isMobile;
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(checkIsMobile());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Global Keyboard Shortcuts (Ctrl+T, Ctrl+L, Ctrl+C/V/D/M, Backspace, Double Arrow Keys, ESC, Direct Typing)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (vaultStatusRef.current !== 'ready') return;
+      if (vaultStatusRef.current !== 'ready' || isMobileRef.current || movingTaskIdRef.current) return;
       const target = e.target as HTMLElement;
       const isInputFocused = ['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable;
 
@@ -633,6 +688,52 @@ export const App: React.FC = () => {
 
       // When not currently typing inside an input/textarea
       if (!isInputFocused) {
+        // Ctrl + C: Copy selected task (with nested subtasks & notes) when no text is selected
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey && !e.altKey) {
+          const browserSelection = window.getSelection()?.toString();
+          if (!browserSelection && selectedTaskIdRef.current) {
+            e.preventDefault();
+            handleCopyTask(selectedTaskIdRef.current);
+            return;
+          }
+        }
+
+        // Ctrl + V: Paste previously copied task into current view (or right below selected task)
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && !e.shiftKey && !e.altKey) {
+          if (copiedTaskRef.current) {
+            e.preventDefault();
+            handlePasteTask();
+            return;
+          }
+        }
+
+        // Ctrl + D: Duplicate selected task right below it
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !e.shiftKey && !e.altKey) {
+          if (selectedTaskIdRef.current) {
+            e.preventDefault();
+            handleDuplicateTask(selectedTaskIdRef.current);
+            return;
+          }
+        }
+
+        // Ctrl + M: Open "Move task to ->" modal for selected task
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'm' && !e.shiftKey && !e.altKey) {
+          if (selectedTaskIdRef.current) {
+            e.preventDefault();
+            setMovingTaskId(selectedTaskIdRef.current);
+            return;
+          }
+        }
+
+        // Backspace / Delete: delete selected task and move selection up to previous same-level sibling
+        if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (selectedTaskIdRef.current) {
+            e.preventDefault();
+            handleDeleteSelectedWithBackspace();
+            return;
+          }
+        }
+
         // Shift + Enter: When a task is selected, open inline subtask creation for it
         if (e.shiftKey && e.key === 'Enter') {
           if (selectedTaskIdRef.current) {
@@ -646,9 +747,7 @@ export const App: React.FC = () => {
           }
         }
 
-        // Escape: if in focus mode, exit focus mode only.
-        // If not in focus mode and task selected, deselect task.
-        // If not in focus mode and drilled down, navigate back up one level.
+        // Escape: exit focus mode -> deselect task -> navigate back up -> clear copied task
         if (e.key === 'Escape') {
           if (isFocusModeRef.current) {
             e.preventDefault();
@@ -663,6 +762,11 @@ export const App: React.FC = () => {
           if (drillDownPathRef.current.length > 0) {
             e.preventDefault();
             setDrillDownPath((prev) => prev.slice(0, -1));
+            return;
+          }
+          if (copiedTaskRef.current) {
+            e.preventDefault();
+            setCopiedTask(null);
             return;
           }
         }
@@ -1011,16 +1115,145 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDeleteTask = (taskId: string) => {
+  const handleDeleteTask = (taskId: string, nextSelectedTaskId?: string | null) => {
     takeSnapshot();
+    const curSelected = selectedTaskIdRef.current;
+    const curDrill = drillDownPathRef.current;
+    const wasSelectedOrDescendant =
+      curSelected !== null && isDescendantOrSelf(tasksRef.current, taskId, curSelected);
+
     setTasks((prev) => deleteTaskInTree(prev, taskId));
-    if (selectedTaskId === taskId) {
+
+    if (wasSelectedOrDescendant) {
+      setSelectedTaskId(nextSelectedTaskId !== undefined ? nextSelectedTaskId : null);
+    }
+    if (curDrill.includes(taskId)) {
+      const idx = curDrill.indexOf(taskId);
+      setDrillDownPath(curDrill.slice(0, idx));
+    }
+  };
+
+  // Backspace on a selected task deletes it and pushes selection up to the previous same-level sibling
+  const handleDeleteSelectedWithBackspace = () => {
+    const currentId = selectedTaskIdRef.current;
+    if (!currentId) return;
+    const ctx = findSiblingContext(tasksRef.current, currentId);
+    let nextSelectedId: string | null = null;
+    if (ctx) {
+      if (ctx.index > 0) {
+        nextSelectedId = ctx.siblings[ctx.index - 1].id;
+      } else if (ctx.siblings.length > 1) {
+        nextSelectedId = ctx.siblings[1].id;
+      }
+    }
+    handleDeleteTask(currentId, nextSelectedId);
+  };
+
+  // Copy task (stores deep task tree in app clipboard AND copies clean Markdown to OS clipboard)
+  const handleCopyTask = (taskId: string) => {
+    const task = findTaskById(tasksRef.current, taskId);
+    if (!task) return;
+    const snapshot: Task = JSON.parse(JSON.stringify(task));
+    setCopiedTask(snapshot);
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(formatTaskAsMarkdown(snapshot)).catch(() => {});
+    }
+
+    const short = formatShortTitle(snapshot.title);
+    showActionToast(isMobileRef.current ? `Copied "${short}"` : `Copied "${short}" · Ctrl+V to paste`);
+  };
+
+  // Paste previously copied task into current scope (or immediately below selected task)
+  const handlePasteTask = () => {
+    const source = copiedTaskRef.current;
+    if (!source) return;
+
+    let targetListId = activeListIdRef.current;
+    if (!targetListId && listsRef.current.length === 0) {
+      const defaultList: TaskList = { id: `list-${Date.now()}`, name: 'My List' };
+      setLists([defaultList]);
+      targetListId = defaultList.id;
+      setActiveListId(defaultList.id);
+    }
+
+    const selectedId = selectedTaskIdRef.current;
+    const selectedObj = selectedId ? findTaskById(tasksRef.current, selectedId) : null;
+    const resolvedListId = selectedObj?.listId || targetListId;
+    const cloned = cloneTaskTreeWithNewIds(source, resolvedListId);
+
+    takeSnapshot();
+
+    if (selectedObj) {
+      setTasks((prev) => {
+        const res = insertTaskAfterInTree(prev, selectedObj.id, cloned);
+        return res.inserted ? res.tasks : [...prev, cloned];
+      });
+      setSelectedTaskId(cloned.id);
+    } else {
+      const curDrill = drillDownPathRef.current;
+      const curParentId = curDrill.length > 0 ? curDrill[curDrill.length - 1] : null;
+      if (curParentId) {
+        setTasks((prev) => addSubtaskInTree(prev, curParentId, cloned));
+      } else {
+        setTasks((prev) => [...prev, cloned]);
+      }
+    }
+
+    showActionToast(`Pasted "${formatShortTitle(cloned.title)}"`);
+  };
+
+  // Duplicate a task right below itself (Ctrl+D)
+  const handleDuplicateTask = (taskId: string) => {
+    const task = findTaskById(tasksRef.current, taskId);
+    if (!task) return;
+    const cloned = cloneTaskTreeWithNewIds(task, task.listId || activeListIdRef.current);
+    takeSnapshot();
+    setTasks((prev) => {
+      const res = insertTaskAfterInTree(prev, taskId, cloned);
+      return res.inserted ? res.tasks : [...prev, cloned];
+    });
+    setSelectedTaskId(cloned.id);
+    showActionToast(`Duplicated "${formatShortTitle(cloned.title)}"`);
+  };
+
+  // Move task (with full nested subtasks & notes) to another List or inside another Task
+  const handleMoveTask = (
+    taskId: string,
+    targetListId: string,
+    targetParentTaskId: string | null,
+    destinationLabel: string
+  ) => {
+    const task = findTaskById(tasksRef.current, taskId);
+    if (!task) return;
+    if (targetParentTaskId && isDescendantOrSelf(tasksRef.current, taskId, targetParentTaskId)) {
+      return;
+    }
+
+    takeSnapshot();
+    const movedSubtree = updateSubtreeListId(task, targetListId);
+
+    setTasks((prev) => {
+      const stripped = deleteTaskInTree(prev, taskId);
+      if (targetParentTaskId) {
+        return addSubtaskInTree(stripped, targetParentTaskId, movedSubtree);
+      }
+      return [...stripped, movedSubtree];
+    });
+
+    const curSelected = selectedTaskIdRef.current;
+    if (curSelected && isDescendantOrSelf(tasksRef.current, taskId, curSelected)) {
       setSelectedTaskId(null);
     }
-    if (drillDownPath.includes(taskId)) {
-      const idx = drillDownPath.indexOf(taskId);
-      setDrillDownPath(drillDownPath.slice(0, idx));
+
+    const curDrill = drillDownPathRef.current;
+    const badDrillIdx = curDrill.findIndex((id) => isDescendantOrSelf(tasksRef.current, taskId, id));
+    if (badDrillIdx !== -1) {
+      setDrillDownPath(curDrill.slice(0, badDrillIdx));
     }
+
+    setMovingTaskId(null);
+    showActionToast(`Moved to "${formatShortTitle(destinationLabel)}"`);
   };
 
   const handleSelectList = (listId: string) => {
@@ -1134,6 +1367,18 @@ export const App: React.FC = () => {
     setSelectedTaskId(null);
   };
 
+  // Switch list and drill directly into a nested task in one step (used by Mobile Lists tree)
+  const handleSelectListAndDrillDown = (listId: string, taskId: string) => {
+    setActiveListId(listId);
+    const fullPath = findTaskPath(tasks, taskId);
+    if (fullPath && fullPath.length > 0) {
+      setDrillDownPath(fullPath.map((t) => t.id));
+    } else {
+      setDrillDownPath([taskId]);
+    }
+    setSelectedTaskId(null);
+  };
+
   const handleNavigateBack = () => {
     setDrillDownPath((prev) => prev.slice(0, -1));
     setSelectedTaskId(null);
@@ -1223,6 +1468,8 @@ export const App: React.FC = () => {
           onRenameList={handleRenameList}
           onReorderTasks={handleReorderTasks}
           onReorderSubtasks={handleReorderSubtasks}
+          onCopyTask={handleCopyTask}
+          onMoveTask={(taskId) => setMovingTaskId(taskId)}
         />
       );
     }
@@ -1275,6 +1522,68 @@ export const App: React.FC = () => {
         onOpenExisting={handleOpenExistingFolder}
         onCreateNew={handleCreateNewFolder}
       />
+    );
+  }
+
+  const movingTask = movingTaskId ? findTaskById(tasks, movingTaskId) : null;
+
+  if (isMobile) {
+    return (
+      <>
+        <MobileShell
+          lists={lists}
+          allTasks={tasks}
+          scopeTasks={currentScopeTasks}
+          activeList={activeList || null}
+          activeListId={activeListId}
+          selectedTaskId={selectedTaskId}
+          selectedTaskForNote={selectedTask}
+          isTaskExplicitlySelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
+          drillDownTasks={drillDownTasks}
+          canUndo={past.length > 0}
+          copiedTask={copiedTask}
+          actionToast={actionToast}
+          onUndo={handleUndo}
+          onSelectList={handleSelectList}
+          onAddList={handleAddList}
+          onDeleteList={handleDeleteList}
+          onRenameList={handleRenameList}
+          onReorderLists={handleReorderLists}
+          onSelectListAndDrillDown={handleSelectListAndDrillDown}
+          onSelectTask={setSelectedTaskId}
+          onClearSelectedTask={() => setSelectedTaskId(null)}
+          onDrillDown={handleDrillDown}
+          onNavigateBack={handleNavigateBack}
+          onNavigateToCrumb={handleNavigateToCrumb}
+          onToggleTaskComplete={handleToggleTaskComplete}
+          onDeleteTask={handleDeleteTask}
+          onAddTask={handleAddTask}
+          onAddSubtask={handleAddSubtask}
+          onRenameTask={handleRenameTask}
+          onReorderTasks={handleReorderTasks}
+          onReorderSubtasks={handleReorderSubtasks}
+          onCopyTask={handleCopyTask}
+          onPasteTask={handlePasteTask}
+          onClearCopiedTask={() => setCopiedTask(null)}
+          onMoveTask={(taskId) => setMovingTaskId(taskId)}
+          onUpdateTaskNotes={handleUpdateNotes}
+          onUpdateListDescription={handleUpdateListDescription}
+          currentDataDir={currentDataDir}
+          onChooseDataFolder={handleOpenExistingFolder}
+        />
+        {movingTask && (
+          <MoveTaskModal
+            movingTask={movingTask}
+            lists={lists}
+            allTasks={tasks}
+            activeListId={activeListId}
+            onMove={(targetListId, targetParentTaskId, destinationLabel) =>
+              handleMoveTask(movingTask.id, targetListId, targetParentTaskId, destinationLabel)
+            }
+            onClose={() => setMovingTaskId(null)}
+          />
+        )}
+      </>
     );
   }
 
@@ -1335,9 +1644,61 @@ export const App: React.FC = () => {
         onCreateNewFolder={handleCreateNewFolder}
       />
 
+      {/* Move Task To modal */}
+      {movingTask && (
+        <MoveTaskModal
+          movingTask={movingTask}
+          lists={lists}
+          allTasks={tasks}
+          activeListId={activeListId}
+          onMove={(targetListId, targetParentTaskId, destinationLabel) =>
+            handleMoveTask(movingTask.id, targetListId, targetParentTaskId, destinationLabel)
+          }
+          onClose={() => setMovingTaskId(null)}
+        />
+      )}
+
+      {/* Minimalist floating Paste clipboard pill (appears only when a task is copied) */}
+      {copiedTask && !movingTask && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full bg-black border border-white/30 text-xs text-white/75 animate-app-in"
+        >
+          <button
+            type="button"
+            onClick={handlePasteTask}
+            title="Paste task here (Ctrl+V)"
+            className="flex items-center gap-1.5 hover:text-white transition-colors max-w-[240px]"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5 shrink-0 text-white/60" />
+            <span className="truncate">Paste &ldquo;{formatShortTitle(copiedTask.title, 22)}&rdquo;</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCopiedTask(null)}
+            title="Clear clipboard (Esc)"
+            className="p-0.5 text-white/35 hover:text-white transition-colors rounded-full"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Minimalist transient action toast (Copy / Paste / Duplicate / Move) */}
+      {actionToast && zoomToastPercent === null && (
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 z-50 pointer-events-none select-none px-3.5 py-1 rounded-full bg-black border border-white/25 font-sans text-xs text-white/80 tracking-wide animate-app-in ${
+            copiedTask && !movingTask ? 'bottom-12' : 'bottom-4'
+          }`}
+        >
+          {actionToast}
+        </div>
+      )}
+
       {/* Minimalist transient zoom indicator (Ctrl +/-/0 or Ctrl+Wheel) */}
       {zoomToastPercent !== null && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 pointer-events-none select-none px-3 py-1 rounded-full bg-black border border-white/25 font-mono text-xs text-white/75 tracking-wider animate-app-in">
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 pointer-events-none select-none px-3 py-1 rounded-full bg-black border border-white/25 font-sans text-xs text-white/75 tracking-wider animate-app-in">
           {zoomToastPercent}%
         </div>
       )}

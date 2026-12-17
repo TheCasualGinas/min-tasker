@@ -1,4 +1,9 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState, forwardRef, useImperativeHandle } from 'react';
+import { flushSync } from 'react-dom';
+
+export interface ObsidianEditorHandle {
+  focusEnd: () => void;
+}
 
 interface ObsidianEditorProps {
   content: string;
@@ -7,20 +12,71 @@ interface ObsidianEditorProps {
   onChange: (newContent: string) => void;
 }
 
-export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
+// Render inline Markdown (**bold**, *italic*, `code`, ~~strike~~) using the single unified font
+function renderInlineMarkdown(text: string): React.ReactNode {
+  if (!text) return '\u00A0';
+  const tokens: React.ReactNode[] = [];
+  const regex = /(\*\*[^*]+\*\*|~~[^~]+~~|`[^`]+`|\*[^*]+\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      tokens.push(
+        <strong key={keyIdx++} className="font-semibold text-white">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('~~') && token.endsWith('~~')) {
+      tokens.push(
+        <span key={keyIdx++} className="line-through text-white/40">
+          {token.slice(2, -2)}
+        </span>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      tokens.push(
+        <code
+          key={keyIdx++}
+          className="font-sans font-medium text-[0.94em] px-1.5 py-0.5 rounded bg-white/[0.08] text-white/95"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      tokens.push(
+        <em key={keyIdx++} className="italic text-white/95">
+          {token.slice(1, -1)}
+        </em>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+
+  return tokens.length > 0 ? tokens : '\u00A0';
+}
+
+export const ObsidianEditor = forwardRef<ObsidianEditorHandle, ObsidianEditorProps>(({
   content,
-  placeholder = 'Type # for heading, - for bullet, - [ ] for checklist...',
+  placeholder = 'Write a note...',
   isCenterMode = false,
   onChange,
-}) => {
+}, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRefs = useRef<(HTMLTextAreaElement | null)[]>([]);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
 
-  // Split content into lines safely. Always ensure at least one line exists.
   const safeContent = typeof content === 'string' ? content : '';
   const lines = safeContent.length > 0 ? safeContent.split('\n') : [''];
 
-  // Auto-fit height of textareas so wrapped lines show fully and adjust dynamically on resize
   const adjustHeights = () => {
     inputRefs.current.forEach((el) => {
       if (el) {
@@ -32,9 +88,8 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
 
   useEffect(() => {
     adjustHeights();
-  }, [content]);
+  }, [content, focusedIndex]);
 
-  // Recalculate heights on any width/panel transition (e.g. entering/exiting focus mode or panel swapping)
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -54,6 +109,28 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
     };
   }, []);
 
+  // Synchronous focus via flushSync so mobile virtual keyboard opens immediately on any tap!
+  const focusLine = (index: number, cursorPos?: number) => {
+    flushSync(() => {
+      setFocusedIndex(index);
+    });
+    const targetInput = inputRefs.current[index];
+    if (targetInput) {
+      targetInput.focus();
+      const pos = cursorPos !== undefined ? cursorPos : targetInput.value.length;
+      targetInput.selectionStart = targetInput.selectionEnd = pos;
+      targetInput.style.height = 'auto';
+      targetInput.style.height = targetInput.scrollHeight + 'px';
+    }
+  };
+
+  useImperativeHandle(ref, () => ({
+    focusEnd: () => {
+      const lastIndex = lines.length - 1;
+      focusLine(lastIndex);
+    },
+  }));
+
   const updateLine = (index: number, newText: string) => {
     const nextLines = [...lines];
     nextLines[index] = newText;
@@ -65,22 +142,21 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
     const input = inputRefs.current[index];
     const cursor = input ? input.selectionStart || 0 : 0;
 
-    // ENTER: create new line
     if (e.key === 'Enter') {
       e.preventDefault();
 
-      // If current line is an empty checklist '- [ ] ' or empty bullet '- ', convert to plain line
-      if (line === '- [ ] ' || line === '- [x] ' || line === '- ' || line === '* ') {
+      if (line === '- [ ] ' || line === '- [x] ' || line === '- ' || line === '* ' || line === '> ') {
         updateLine(index, '');
         return;
       }
 
-      // Carry forward prefix if checklist or bullet
       let prefix = '';
-      if (line.startsWith('- [ ] ') || line.startsWith('- [x] ')) {
+      if (line.startsWith('- [ ] ') || line.startsWith('- [x] ') || line.startsWith('- [X] ')) {
         prefix = '- [ ] ';
       } else if (line.startsWith('- ') || line.startsWith('* ')) {
         prefix = '- ';
+      } else if (line.startsWith('> ')) {
+        prefix = '> ';
       }
 
       const textBefore = line.slice(0, cursor);
@@ -90,24 +166,15 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
       nextLines[index] = textBefore;
       nextLines.splice(index + 1, 0, prefix + textAfter);
 
-      onChange(nextLines.join('\n'));
-
-      // Focus next line
-      setTimeout(() => {
-        const nextInput = inputRefs.current[index + 1];
-        if (nextInput) {
-          nextInput.focus();
-          nextInput.selectionStart = nextInput.selectionEnd = prefix.length;
-          nextInput.style.height = 'auto';
-          nextInput.style.height = nextInput.scrollHeight + 'px';
-        }
-      }, 0);
+      flushSync(() => {
+        onChange(nextLines.join('\n'));
+      });
+      focusLine(index + 1, prefix.length);
       return;
     }
 
-    // BACKSPACE on cursor 0
     if (e.key === 'Backspace' && cursor === 0) {
-      if (line.startsWith('- [ ] ') || line.startsWith('- [x] ')) {
+      if (line.startsWith('- [ ] ') || line.startsWith('- [x] ') || line.startsWith('- [X] ')) {
         e.preventDefault();
         updateLine(index, line.replace(/^- \[[ xX]\]\s*/, ''));
         return;
@@ -138,7 +205,6 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
         return;
       }
 
-      // Merge with previous line if index > 0
       if (index > 0) {
         e.preventDefault();
         const prevLine = lines[index - 1] || '';
@@ -148,40 +214,23 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
         nextLines[index - 1] = prevLine + line;
         nextLines.splice(index, 1);
 
-        onChange(nextLines.join('\n'));
-
-        setTimeout(() => {
-          const prevInput = inputRefs.current[index - 1];
-          if (prevInput) {
-            prevInput.focus();
-            prevInput.selectionStart = prevInput.selectionEnd = prevLength;
-            prevInput.style.height = 'auto';
-            prevInput.style.height = prevInput.scrollHeight + 'px';
-          }
-        }, 0);
+        flushSync(() => {
+          onChange(nextLines.join('\n'));
+        });
+        focusLine(index - 1, prevLength);
       }
       return;
     }
 
-    // UP ARROW: Move to previous line
     if (e.key === 'ArrowUp' && index > 0 && cursor === 0) {
       e.preventDefault();
-      const prevInput = inputRefs.current[index - 1];
-      if (prevInput) {
-        prevInput.focus();
-        prevInput.selectionStart = prevInput.selectionEnd = prevInput.value.length;
-      }
+      focusLine(index - 1);
       return;
     }
 
-    // DOWN ARROW: Move to next line
     if (e.key === 'ArrowDown' && index < lines.length - 1 && cursor === line.length) {
       e.preventDefault();
-      const nextInput = inputRefs.current[index + 1];
-      if (nextInput) {
-        nextInput.focus();
-        nextInput.selectionStart = nextInput.selectionEnd = 0;
-      }
+      focusLine(index + 1, 0);
       return;
     }
   };
@@ -207,18 +256,10 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
 
     const nextLines = [...lines];
     nextLines.splice(index, 1, ...merged);
-    onChange(nextLines.join('\n'));
-
-    setTimeout(() => {
-      const targetIndex = index + pastedLines.length - 1;
-      const targetInput = inputRefs.current[targetIndex];
-      if (targetInput) {
-        targetInput.focus();
-        targetInput.selectionStart = targetInput.selectionEnd = targetInput.value.length;
-        targetInput.style.height = 'auto';
-        targetInput.style.height = targetInput.scrollHeight + 'px';
-      }
-    }, 0);
+    flushSync(() => {
+      onChange(nextLines.join('\n'));
+    });
+    focusLine(index + pastedLines.length - 1);
   };
 
   const toggleCheckbox = (index: number) => {
@@ -233,123 +274,163 @@ export const ObsidianEditor: React.FC<ObsidianEditorProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`w-full flex-1 flex flex-col font-sans select-text cursor-text ${
-        isCenterMode ? 'space-y-3 sm:space-y-4' : 'space-y-2'
+      className={`w-full min-h-full flex-1 flex flex-col font-sans select-text cursor-text ${
+        isCenterMode ? 'space-y-2.5' : 'space-y-2'
       }`}
       onClick={(e) => {
-        // If clicking on empty bottom area of editor, focus the last line
-        if (e.target === containerRef.current) {
-          const lastIndex = lines.length - 1;
-          const lastInput = inputRefs.current[lastIndex];
-          if (lastInput) {
-            lastInput.focus();
-            lastInput.selectionStart = lastInput.selectionEnd = lastInput.value.length;
-          }
+        const target = e.target as HTMLElement;
+        if (!target.closest('button, textarea, [data-md-line="true"]')) {
+          focusLine(lines.length - 1);
         }
       }}
     >
       {lines.map((rawLine, idx) => {
+        const isFocused = focusedIndex === idx;
+        const isDivider = rawLine.trim() === '---' || rawLine.trim() === '***';
         const isH1 = rawLine.startsWith('# ');
         const isH2 = rawLine.startsWith('## ');
         const isH3 = rawLine.startsWith('### ');
-        const isChecklist = rawLine.match(/^[-*]\s+\[([ xX])\]/);
+        const isChecklist = rawLine.match(/^[-*]\s+\[([ xX])\]\s*/);
         const isChecked = rawLine.match(/^[-*]\s+\[[xX]\]/) !== null;
         const isBullet = !isChecklist && (rawLine.startsWith('- ') || rawLine.startsWith('* '));
         const isQuote = rawLine.startsWith('> ');
 
-        // Styling with full word wrapping (never cuts off or truncates)
-        let lineClass = 'font-sans text-white/90 placeholder-white/20 whitespace-pre-wrap break-words';
-        let containerClass = 'flex items-start gap-2.5 w-full';
+        let lineClass = 'font-sans text-white/85 placeholder-white/25 whitespace-pre-wrap break-words';
+        let containerClass = 'flex items-start gap-2.5 w-full min-h-[24px]';
 
         if (isH1) {
           lineClass = isCenterMode
-            ? 'text-2xl sm:text-3xl font-bold tracking-tight text-white border-b border-white/20 pb-1 whitespace-pre-wrap break-words'
-            : 'text-lg sm:text-xl font-bold tracking-tight text-white border-b border-white/20 pb-0.5 whitespace-pre-wrap break-words';
+            ? 'text-2xl font-semibold text-white border-b border-white/15 pb-1 whitespace-pre-wrap break-words'
+            : 'text-xl font-semibold text-white border-b border-white/15 pb-0.5 whitespace-pre-wrap break-words';
         } else if (isH2) {
           lineClass = isCenterMode
-            ? 'text-xl sm:text-2xl font-bold tracking-tight text-white mt-1 whitespace-pre-wrap break-words'
-            : 'text-base sm:text-lg font-bold tracking-tight text-white mt-1 whitespace-pre-wrap break-words';
+            ? 'text-xl font-semibold text-white mt-1 whitespace-pre-wrap break-words'
+            : 'text-lg font-semibold text-white mt-0.5 whitespace-pre-wrap break-words';
         } else if (isH3) {
           lineClass = isCenterMode
-            ? 'text-lg sm:text-xl font-semibold tracking-tight text-white/95 whitespace-pre-wrap break-words'
-            : 'text-sm sm:text-base font-semibold tracking-tight text-white/95 whitespace-pre-wrap break-words';
+            ? 'text-lg font-medium text-white/95 whitespace-pre-wrap break-words'
+            : 'text-base font-medium text-white/95 whitespace-pre-wrap break-words';
         } else if (isQuote) {
-          containerClass = 'flex items-start gap-2 pl-3 border-l-2 border-white/40 my-0.5';
+          containerClass = 'flex items-start gap-2 pl-3 border-l-2 border-white/35 my-0.5 min-h-[24px]';
           lineClass = isCenterMode
-            ? 'text-base text-white/60 italic whitespace-pre-wrap break-words'
-            : 'text-xs sm:text-sm text-white/60 italic whitespace-pre-wrap break-words';
+            ? 'text-base text-white/60 italic whitespace-pre-wrap break-words leading-relaxed'
+            : 'text-sm text-white/60 italic whitespace-pre-wrap break-words leading-relaxed';
         } else if (isBullet) {
-          containerClass = 'flex items-start gap-2.5 pl-2';
+          containerClass = 'flex items-start gap-2.5 pl-1.5 min-h-[24px]';
           lineClass = isCenterMode
-            ? 'text-base text-white/90 whitespace-pre-wrap break-words'
-            : 'text-xs sm:text-sm text-white/90 whitespace-pre-wrap break-words';
+            ? 'text-base text-white/88 whitespace-pre-wrap break-words leading-relaxed'
+            : 'text-sm text-white/88 whitespace-pre-wrap break-words leading-relaxed';
         } else if (isChecklist) {
-          containerClass = 'flex items-start gap-2.5 pl-1';
+          containerClass = 'flex items-start gap-2.5 pl-0.5 min-h-[24px]';
           lineClass = isCenterMode
-            ? `text-base whitespace-pre-wrap break-words transition-colors ${isChecked ? 'line-through text-white/35' : 'text-white/90'}`
-            : `text-xs sm:text-sm whitespace-pre-wrap break-words transition-colors ${isChecked ? 'line-through text-white/35' : 'text-white/90'}`;
+            ? `text-base whitespace-pre-wrap break-words leading-relaxed transition-colors ${isChecked ? 'line-through text-white/35' : 'text-white/90'}`
+            : `text-sm whitespace-pre-wrap break-words leading-relaxed transition-colors ${isChecked ? 'line-through text-white/35' : 'text-white/90'}`;
         } else {
           lineClass = isCenterMode
-            ? 'text-base sm:text-lg leading-relaxed text-white/85 whitespace-pre-wrap break-words'
-            : 'text-xs sm:text-sm leading-relaxed text-white/85 whitespace-pre-wrap break-words';
+            ? 'text-base leading-relaxed text-white/85 whitespace-pre-wrap break-words'
+            : 'text-sm leading-relaxed text-white/85 whitespace-pre-wrap break-words';
         }
+
+        let previewText = rawLine;
+        if (isH1) previewText = rawLine.slice(2);
+        else if (isH2) previewText = rawLine.slice(3);
+        else if (isH3) previewText = rawLine.slice(4);
+        else if (isChecklist) previewText = rawLine.replace(/^[-*]\s+\[[ xX]\]\s*/, '');
+        else if (isBullet) previewText = rawLine.slice(2);
+        else if (isQuote) previewText = rawLine.slice(2);
+
+        const isEmptySinglePlaceholder = idx === 0 && lines.length === 1 && !rawLine;
 
         return (
           <div key={idx} className={containerClass}>
-            {/* Live Interactive Checkbox */}
             {isChecklist && (
-              <div className={`shrink-0 flex items-center justify-center ${isCenterMode ? 'h-7 sm:h-8' : 'h-5 sm:h-6'}`}>
+              <div className="shrink-0 flex items-center justify-center h-6">
                 <button
                   type="button"
                   tabIndex={-1}
-                  onClick={() => toggleCheckbox(idx)}
-                  className={`rounded-full border flex items-center justify-center shrink-0 transition-all ${
-                    isCenterMode ? 'w-5 h-5' : 'w-4 h-4'
-                  } ${
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleCheckbox(idx);
+                  }}
+                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-all ${
                     isChecked
                       ? 'bg-white border-white text-black'
                       : 'border-white/45 hover:border-white bg-transparent'
                   }`}
                 >
-                  {isChecked && (
-                    <span className={`font-black leading-none ${isCenterMode ? 'text-xs' : 'text-[10px]'}`}>
-                      ✓
-                    </span>
-                  )}
+                  {isChecked && <span className="font-bold leading-none text-[10px]">✓</span>}
                 </button>
               </div>
             )}
 
-            {/* Bullet Point Dot */}
             {isBullet && (
-              <div className={`shrink-0 flex items-center justify-center ${isCenterMode ? 'h-7 sm:h-8' : 'h-5 sm:h-6'}`}>
-                <span className={`text-white/40 shrink-0 select-none ${isCenterMode ? 'text-lg' : 'text-sm'}`}>
-                  •
-                </span>
+              <div className="shrink-0 flex items-center justify-center h-6">
+                <span className="text-white/45 shrink-0 select-none text-base leading-none">•</span>
               </div>
             )}
 
-            {/* Auto-wrapping multi-line live textarea */}
-            <textarea
-              ref={(el) => (inputRefs.current[idx] = el)}
-              rows={1}
-              value={rawLine}
-              placeholder={idx === 0 && lines.length === 1 && !rawLine ? placeholder : ''}
-              onChange={(e) => {
-                updateLine(idx, e.target.value);
-                e.target.style.height = 'auto';
-                e.target.style.height = e.target.scrollHeight + 'px';
-              }}
-              onKeyDown={(e) => handleKeyDown(e, idx)}
-              onPaste={(e) => handlePaste(e, idx)}
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              className={`flex-1 bg-transparent border-none outline-none focus:outline-none p-0 m-0 resize-none overflow-hidden ${lineClass}`}
-            />
+            {isFocused || isEmptySinglePlaceholder ? (
+              <textarea
+                ref={(el) => {
+                  inputRefs.current[idx] = el;
+                }}
+                rows={1}
+                value={rawLine}
+                placeholder={isEmptySinglePlaceholder ? placeholder : ''}
+                onFocus={() => setFocusedIndex(idx)}
+                onBlur={() => {
+                  setFocusedIndex((prev) => (prev === idx ? null : prev));
+                }}
+                onChange={(e) => {
+                  updateLine(idx, e.target.value);
+                  e.target.style.height = 'auto';
+                  e.target.style.height = e.target.scrollHeight + 'px';
+                }}
+                onKeyDown={(e) => handleKeyDown(e, idx)}
+                onPaste={(e) => handlePaste(e, idx)}
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
+                className={`flex-1 bg-transparent border-none outline-none focus:outline-none p-0 m-0 resize-none overflow-hidden ${lineClass}`}
+              />
+            ) : isDivider ? (
+              <div
+                data-md-line="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  focusLine(idx);
+                }}
+                className="flex-1 py-2.5 cursor-text"
+              >
+                <div className="w-full h-px bg-white/20" />
+              </div>
+            ) : (
+              <div
+                data-md-line="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  focusLine(idx);
+                }}
+                className={`flex-1 cursor-text ${lineClass}`}
+              >
+                {renderInlineMarkdown(previewText)}
+              </div>
+            )}
           </div>
         );
       })}
+
+      {/* Flexible empty tap-zone below lines so tapping anywhere immediately focuses & opens keyboard */}
+      <div
+        onClick={(e) => {
+          e.stopPropagation();
+          focusLine(lines.length - 1);
+        }}
+        className="flex-1 min-h-[120px] w-full cursor-text"
+      />
     </div>
   );
-};
+});
+
+ObsidianEditor.displayName = 'ObsidianEditor';

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, ListTree } from 'lucide-react';
+import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, ListTree, Copy, FolderInput } from 'lucide-react';
 import { Task } from '../types';
 
 // Minimalist L-shaped tree connector line (pure line, no arrow)
@@ -59,6 +59,8 @@ interface CenterTaskViewProps {
   onRenameList?: (listId: string, newName: string) => void;
   onReorderTasks: (fromIndex: number, toIndex: number) => void;
   onReorderSubtasks: (parentTaskId: string, fromIndex: number, toIndex: number) => void;
+  onCopyTask?: (taskId: string) => void;
+  onMoveTask?: (taskId: string) => void;
   onOverflowChange?: (isOverflowing: boolean) => void;
 }
 
@@ -86,10 +88,14 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onRenameList,
   onReorderTasks,
   onReorderSubtasks,
+  onCopyTask,
+  onMoveTask,
   onOverflowChange,
 }) => {
   const [inlineSubtaskTaskId, setInlineSubtaskTaskId] = useState<string | null>(null);
   const [subtaskText, setSubtaskText] = useState('');
+  const subtaskTextRef = useRef(subtaskText);
+  subtaskTextRef.current = subtaskText;
   const [draggedTaskIndex, setDraggedTaskIndex] = useState<number | null>(null);
   const [dragOverTaskIndex, setDragOverTaskIndex] = useState<number | null>(null);
   const [draggedSubtask, setDraggedSubtask] = useState<{ parentId: string; index: number } | null>(null);
@@ -164,6 +170,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   // Inline new task creation at the bottom of the list
   const [isCreatingTask, setIsCreatingTask] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
+  const newTaskTitleRef = useRef(newTaskTitle);
+  newTaskTitleRef.current = newTaskTitle;
 
   // Set of task IDs whose subtasks are currently expanded in-place
   const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(new Set());
@@ -174,7 +182,28 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
   // Task inline rename state
   const [renamingTaskId, setRenamingTaskId] = useState<string | null>(null);
+  const renamingTaskIdRef = useRef<string | null>(renamingTaskId);
+  renamingTaskIdRef.current = renamingTaskId;
   const [renameTaskValue, setRenameTaskValue] = useState('');
+  const renameTaskValueRef = useRef<string>(renameTaskValue);
+  renameTaskValueRef.current = renameTaskValue;
+
+  // Focus a task in inline-rename mode with cursor at the end (used when Backspace pushes up)
+  const startRenamingTaskAtEnd = (targetTask: Task) => {
+    renamingTaskIdRef.current = targetTask.id;
+    renameTaskValueRef.current = targetTask.title;
+    setRenamingTaskId(targetTask.id);
+    setRenameTaskValue(targetTask.title);
+    onSelectTask(targetTask.id);
+    setTimeout(() => {
+      const input = document.getElementById(`rename-task-input-${targetTask.id}`) as HTMLInputElement | null;
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.selectionStart = input.selectionEnd = input.value.length;
+        scrollIntoViewIfOffscreen(input);
+      }
+    }, 30);
+  };
 
   const isDrilledDown = drillDownTasks.length > 0;
   const currentDrilledTask = isDrilledDown ? drillDownTasks[drillDownTasks.length - 1] : null;
@@ -215,8 +244,10 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   // Listen for direct typing from anywhere to jump into creating a task
   useEffect(() => {
     const handleTypeAddTask = (e: CustomEvent<{ char: string }>) => {
+      const ch = e.detail?.char || '';
       setIsCreatingTask(true);
-      setNewTaskTitle((prev) => prev + (e.detail?.char || ''));
+      newTaskTitleRef.current = newTaskTitleRef.current + ch;
+      setNewTaskTitle((prev) => prev + ch);
       setTimeout(() => {
         const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
         if (input) {
@@ -229,6 +260,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
     const handleStartAddTask = () => {
       setIsCreatingTask(true);
+      newTaskTitleRef.current = '';
       setNewTaskTitle('');
       setTimeout(() => {
         const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
@@ -251,19 +283,19 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     if (e.key === 'Enter') {
       e.stopPropagation();
       e.preventDefault();
-      const trimmed = newTaskTitle.trim();
+      const trimmed = newTaskTitleRef.current.trim();
+      newTaskTitleRef.current = '';
+      setNewTaskTitle('');
       if (e.shiftKey) {
         // Shift + Enter: creates task and immediately opens child subtask input under it!
         if (trimmed) {
-          onAddTask(trimmed, true);
           setIsCreatingTask(false);
-          setNewTaskTitle('');
+          onAddTask(trimmed, true);
         }
       } else {
         // Enter: creates task, and keeps input open right below for next task!
         if (trimmed) {
           onAddTask(trimmed, false);
-          setNewTaskTitle('');
           setTimeout(() => {
             const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
             if (input) {
@@ -273,22 +305,33 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           }, 40);
         } else {
           setIsCreatingTask(false);
-          setNewTaskTitle('');
         }
       }
     } else if (e.key === 'Escape') {
       e.stopPropagation();
       e.preventDefault();
-      setIsCreatingTask(false);
+      newTaskTitleRef.current = '';
       setNewTaskTitle('');
+      setIsCreatingTask(false);
+    } else if (e.key === 'Backspace' && newTaskTitleRef.current === '' && !e.repeat) {
+      e.stopPropagation();
+      e.preventDefault();
+      setIsCreatingTask(false);
+      if (tasks.length > 0) {
+        startRenamingTaskAtEnd(tasks[tasks.length - 1]);
+      }
     }
   };
 
   const handleNewTaskBlur = () => {
-    setTimeout(() => {
-      setIsCreatingTask(false);
-      setNewTaskTitle('');
-    }, 120);
+    // Auto-save what was typed even when clicking anywhere else without pressing Enter
+    const trimmed = newTaskTitleRef.current.trim();
+    newTaskTitleRef.current = '';
+    setNewTaskTitle('');
+    setIsCreatingTask(false);
+    if (trimmed) {
+      onAddTask(trimmed, false);
+    }
   };
 
   // Listen for global event to add subtask to selected task
@@ -299,6 +342,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       onSelectTask(targetId);
       setExpandedTaskIds((prev) => new Set(prev).add(targetId));
       setInlineSubtaskTaskId(targetId);
+      subtaskTextRef.current = '';
       setSubtaskText('');
       setTimeout(() => {
         const input = document.getElementById(`inline-subtask-input-${targetId}`) as HTMLInputElement | null;
@@ -344,6 +388,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       onSelectTask(taskId);
       setExpandedTaskIds((prev) => new Set(prev).add(taskId));
       setInlineSubtaskTaskId(taskId);
+      subtaskTextRef.current = '';
       setSubtaskText('');
     }
   };
@@ -352,31 +397,34 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     onSelectTask(taskId);
     setExpandedTaskIds((prev) => new Set(prev).add(taskId));
     setInlineSubtaskTaskId(taskId);
+    subtaskTextRef.current = '';
     setSubtaskText('');
   };
 
   // Continuous subtask creation:
   // - Enter: saves task and keeps an empty input right below for next sibling task (cùng cấp)
   // - Shift + Enter: saves task and immediately creates a child subtask under it (nhỏ cấp hơn task vừa tạo)
-  const handleSubtaskKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, parentTaskId: string) => {
+  // - Backspace when empty: removes empty subtask input and pushes cursor up to last same-level subtask
+  const handleSubtaskKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, parentTask: Task) => {
+    const parentTaskId = parentTask.id;
     if (e.key === 'Enter') {
       e.stopPropagation();
       e.preventDefault();
-      const trimmed = subtaskText.trim();
+      const trimmed = subtaskTextRef.current.trim();
+      subtaskTextRef.current = '';
+      setSubtaskText('');
 
       if (e.shiftKey) {
         // Shift + Enter: Tạo một task nhỏ cấp hơn task vừa xong (child subtask)
         if (trimmed) {
-          onAddSubtask(parentTaskId, trimmed, true);
-          setSubtaskText('');
           setInlineSubtaskTaskId(null);
+          onAddSubtask(parentTaskId, trimmed, true);
         }
       } else {
         // Enter: Tạo một task cùng cấp (sibling subtask)
         if (trimmed) {
           onAddSubtask(parentTaskId, trimmed, false);
           setExpandedTaskIds((prev) => new Set(prev).add(parentTaskId));
-          setSubtaskText('');
           setTimeout(() => {
             const input = document.getElementById(`inline-subtask-input-${parentTaskId}`) as HTMLInputElement | null;
             if (input) {
@@ -386,30 +434,82 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           }, 40);
         } else {
           setInlineSubtaskTaskId(null);
-          setSubtaskText('');
         }
       }
     } else if (e.key === 'Escape') {
       e.stopPropagation();
       e.preventDefault();
-      setInlineSubtaskTaskId(null);
+      subtaskTextRef.current = '';
       setSubtaskText('');
+      setInlineSubtaskTaskId(null);
+    } else if (e.key === 'Backspace' && subtaskTextRef.current === '' && !e.repeat) {
+      e.stopPropagation();
+      e.preventDefault();
+      subtaskTextRef.current = '';
+      setSubtaskText('');
+      setInlineSubtaskTaskId(null);
+      const siblings = parentTask.subtasks || [];
+      if (siblings.length > 0) {
+        startRenamingTaskAtEnd(siblings[siblings.length - 1]);
+      }
     }
   };
 
   const handleSubtaskBlur = (parentTaskId: string) => {
-    // "nếu click chuột đi thì cancel"
-    setTimeout(() => {
-      setInlineSubtaskTaskId((current) => (current === parentTaskId ? null : current));
-      setSubtaskText('');
-    }, 120);
+    // Auto-save typed subtask even when clicking elsewhere without pressing Enter
+    const trimmed = subtaskTextRef.current.trim();
+    subtaskTextRef.current = '';
+    setSubtaskText('');
+    setInlineSubtaskTaskId((current) => (current === parentTaskId ? null : current));
+    if (trimmed) {
+      setExpandedTaskIds((prev) => new Set(prev).add(parentTaskId));
+      onAddSubtask(parentTaskId, trimmed, false);
+    }
   };
 
   const handleSaveTaskRename = (taskId: string) => {
-    if (renameTaskValue.trim()) {
-      onRenameTask(taskId, renameTaskValue.trim());
+    // Guard against stale blur firing after Backspace already shifted rename focus to previous sibling
+    if (renamingTaskIdRef.current !== taskId) return;
+    const trimmed = renameTaskValueRef.current.trim();
+    if (trimmed) {
+      onRenameTask(taskId, trimmed);
     }
+    renamingTaskIdRef.current = null;
     setRenamingTaskId(null);
+  };
+
+  const handleRenameTaskKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    task: Task,
+    siblings: Task[],
+    index: number
+  ) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      handleSaveTaskRename(task.id);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      renamingTaskIdRef.current = null;
+      setRenamingTaskId(null);
+    } else if (e.key === 'Backspace' && renameTaskValueRef.current === '' && !e.repeat) {
+      e.preventDefault();
+      e.stopPropagation();
+      const prevSibling = index > 0 ? siblings[index - 1] : null;
+      const nextSibling = index === 0 && siblings.length > 1 ? siblings[1] : null;
+
+      if (prevSibling) {
+        renamingTaskIdRef.current = prevSibling.id;
+        onDeleteTask(task.id);
+        startRenamingTaskAtEnd(prevSibling);
+      } else {
+        renamingTaskIdRef.current = null;
+        setRenamingTaskId(null);
+        onDeleteTask(task.id);
+        onSelectTask(nextSibling ? nextSibling.id : null);
+      }
+    }
   };
 
   const startRenameHeader = () => {
@@ -557,17 +657,18 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   {/* Title / Inline Rename */}
                   {isRenaming ? (
                     <input
+                      id={`rename-task-input-${st.id}`}
                       type="text"
                       autoFocus
                       spellCheck={false}
                       autoCorrect="off"
                       autoCapitalize="off"
                       value={renameTaskValue}
-                      onChange={(e) => setRenameTaskValue(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleSaveTaskRename(st.id);
-                        else if (e.key === 'Escape') setRenamingTaskId(null);
+                      onChange={(e) => {
+                        renameTaskValueRef.current = e.target.value;
+                        setRenameTaskValue(e.target.value);
                       }}
+                      onKeyDown={(e) => handleRenameTaskKeyDown(e, st, subtasks, subIndex)}
                       onBlur={() => handleSaveTaskRename(st.id)}
                       onClick={(e) => e.stopPropagation()}
                       className="bg-transparent border-b border-white text-white text-[15px] leading-6 font-normal focus:outline-none w-full [word-spacing:0.12em] tracking-[0.018em]"
@@ -577,6 +678,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
+                        renamingTaskIdRef.current = st.id;
+                        renameTaskValueRef.current = st.title;
                         setRenamingTaskId(st.id);
                         setRenameTaskValue(st.title);
                       }}
@@ -616,7 +719,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     </div>
                   )}
 
-                  <div className="hidden group-hover/st:flex items-center gap-1.5 transition-opacity">
+                  <div className="hidden group-hover/st:flex items-center gap-1 transition-opacity">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -628,6 +731,32 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     >
                       <FullViewIcon className="w-3.5 h-3.5" />
                     </button>
+                    {onCopyTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCopyTask(st.id);
+                        }}
+                        title="Copy task (Ctrl+C)"
+                        className="p-0.5 text-white/40 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {onMoveTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onMoveTask(st.id);
+                        }}
+                        title="Move task to... (Ctrl+M)"
+                        className="p-0.5 text-white/40 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                      >
+                        <FolderInput className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <GripVertical className="w-3 h-3 text-white/40 cursor-grab transition shrink-0" />
                     <button
                       type="button"
@@ -635,6 +764,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         e.stopPropagation();
                         onDeleteTask(st.id);
                       }}
+                      title="Delete subtask"
                       className="p-0.5 text-white/40 hover:text-white transition shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -665,8 +795,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               autoCapitalize="off"
               placeholder="New subtask..."
               value={subtaskText}
-              onChange={(e) => setSubtaskText(e.target.value)}
-              onKeyDown={(e) => handleSubtaskKeyDown(e, parentTask.id)}
+              onChange={(e) => {
+                subtaskTextRef.current = e.target.value;
+                setSubtaskText(e.target.value);
+              }}
+              onKeyDown={(e) => handleSubtaskKeyDown(e, parentTask)}
               onBlur={() => handleSubtaskBlur(parentTask.id)}
               className="flex-1 text-sm bg-transparent border-b border-white/35 text-white placeholder-white/30 focus:outline-none pb-0.5"
             />
@@ -1040,20 +1173,18 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     {/* Task title with right-click rename */}
                     {isRenamingThisTask ? (
                       <input
+                        id={`rename-task-input-${task.id}`}
                         type="text"
                         autoFocus
                         spellCheck={false}
                         autoCorrect="off"
                         autoCapitalize="off"
                         value={renameTaskValue}
-                        onChange={(e) => setRenameTaskValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            handleSaveTaskRename(task.id);
-                          } else if (e.key === 'Escape') {
-                            setRenamingTaskId(null);
-                          }
+                        onChange={(e) => {
+                          renameTaskValueRef.current = e.target.value;
+                          setRenameTaskValue(e.target.value);
                         }}
+                        onKeyDown={(e) => handleRenameTaskKeyDown(e, task, tasks, taskIndex)}
                         onBlur={() => handleSaveTaskRename(task.id)}
                         onClick={(e) => e.stopPropagation()}
                         className={`bg-transparent border-b border-white text-white font-normal focus:outline-none w-full [word-spacing:0.12em] tracking-[0.018em] ${
@@ -1067,6 +1198,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
+                          renamingTaskIdRef.current = task.id;
+                          renameTaskValueRef.current = task.title;
                           setRenamingTaskId(task.id);
                           setRenameTaskValue(task.title);
                         }}
@@ -1115,8 +1248,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       </div>
                     )}
 
-                    {/* Hover state: FullView + Grip + Delete */}
-                    <div className="hidden group-hover/main:flex items-center gap-1.5 transition-opacity">
+                    {/* Hover state: FullView + Copy + Move + Grip + Delete */}
+                    <div className="hidden group-hover/main:flex items-center gap-1 transition-opacity">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1128,6 +1261,32 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       >
                         <FullViewIcon className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
                       </button>
+                      {onCopyTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCopyTask(task.id);
+                          }}
+                          title="Copy task (Ctrl+C)"
+                          className="p-1 text-white/40 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                        >
+                          <Copy className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
+                        </button>
+                      )}
+                      {onMoveTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMoveTask(task.id);
+                          }}
+                          title="Move task to... (Ctrl+M)"
+                          className="p-1 text-white/40 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                        >
+                          <FolderInput className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
+                        </button>
+                      )}
                       <GripVertical className="w-3.5 h-3.5 text-white/40 cursor-grab transition shrink-0" />
                       <button
                         type="button"
@@ -1135,6 +1294,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           e.stopPropagation();
                           onDeleteTask(task.id);
                         }}
+                        title="Delete task"
                         className="p-1 text-white/40 hover:text-white transition shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1179,7 +1339,10 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   autoCapitalize="off"
                   placeholder="New task..."
                   value={newTaskTitle}
-                  onChange={(e) => setNewTaskTitle(e.target.value)}
+                  onChange={(e) => {
+                    newTaskTitleRef.current = e.target.value;
+                    setNewTaskTitle(e.target.value);
+                  }}
                   onKeyDown={handleNewTaskKeyDown}
                   onBlur={handleNewTaskBlur}
                   className={`bg-transparent border-none text-white font-normal focus:outline-none w-full [word-spacing:0.18em] tracking-[0.02em] ${
