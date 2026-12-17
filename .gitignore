@@ -12,4 +12,6 @@ extracted_assets/
 *.love
 *.pem
 *.rsa
+*.jks
+*.keystore
 test_input.txt

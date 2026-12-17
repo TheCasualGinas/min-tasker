@@ -6,7 +6,11 @@ import '@fontsource/plus-jakarta-sans/500.css';
 import '@fontsource/plus-jakarta-sans/600.css';
 import '@fontsource/plus-jakarta-sans/700.css';
 import { App } from './App';
+import { initNativeBridge } from './utils/nativeBridge';
 import './index.css';
+
+// Initialize Android Capacitor bridge before React mounts
+initNativeBridge();
 
 interface ErrorBoundaryProps {
   children: ReactNode;

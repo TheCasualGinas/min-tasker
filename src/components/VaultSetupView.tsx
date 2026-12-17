@@ -4,11 +4,13 @@ import { FolderOpen, FolderPlus, ArrowRight } from 'lucide-react';
 interface VaultSetupViewProps {
   onOpenExisting: () => Promise<void>;
   onCreateNew: (folderName: string) => Promise<void>;
+  onUseLocalStorage?: () => Promise<void>;
 }
 
 export const VaultSetupView: React.FC<VaultSetupViewProps> = ({
   onOpenExisting,
   onCreateNew,
+  onUseLocalStorage,
 }) => {
   const [isCreating, setIsCreating] = useState(false);
   const [folderName, setFolderName] = useState('Min-Tasker Data');
@@ -133,6 +135,25 @@ export const VaultSetupView: React.FC<VaultSetupViewProps> = ({
                   </button>
                 </div>
               </form>
+            )}
+
+            {onUseLocalStorage && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={async () => {
+                  if (isBusy) return;
+                  setIsBusy(true);
+                  try {
+                    await onUseLocalStorage();
+                  } finally {
+                    setIsBusy(false);
+                  }
+                }}
+                className="w-full pt-2 text-center text-xs text-white/35 hover:text-white/75 active:text-white transition-colors disabled:opacity-50"
+              >
+                Start locally on this device (link folder later)
+              </button>
             )}
           </div>
         </div>

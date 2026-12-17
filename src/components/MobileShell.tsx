@@ -21,6 +21,7 @@ import {
   Copy,
   FolderInput,
   ClipboardPaste,
+  Download,
 } from 'lucide-react';
 import { Task, TaskList } from '../types';
 import { LShapeIcon, FullViewIcon } from './CenterTaskView';
@@ -128,7 +129,16 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [isListsOpen, setIsListsOpen] = useState(false);
   const [isListsFullscreen, setIsListsFullscreen] = useState(false);
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>('closed');
-  const [appVersion, setAppVersion] = useState<string>('1.0.4');
+  const [appVersion, setAppVersion] = useState<string>('1.0.5');
+  const [updateState, setUpdateState] = useState<{
+    status: string;
+    version?: string;
+    percent?: number;
+    message?: string;
+  }>({ status: 'idle' });
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const updateResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const silentCheckRef = useRef(false);
   const noteEditorRef = useRef<ObsidianEditorHandle>(null);
 
   useEffect(() => {
@@ -137,7 +147,88 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         if (v) setAppVersion(v);
       });
     }
+
+    let unsubscribeUpdate: (() => void) | undefined;
+    if (window.electronAPI?.onUpdateStatus) {
+      unsubscribeUpdate = window.electronAPI.onUpdateStatus((payload) => {
+        // Keep silent background startup check invisible unless an update is actually available
+        if (silentCheckRef.current && (payload.status === 'checking' || payload.status === 'not-available' || payload.status === 'error')) {
+          if (payload.status !== 'checking') silentCheckRef.current = false;
+          return;
+        }
+        if (payload.status === 'available') {
+          silentCheckRef.current = false;
+          setUpdateBannerDismissed(false);
+        }
+        setUpdateState(payload);
+        if (updateResetTimerRef.current) clearTimeout(updateResetTimerRef.current);
+        if (payload.status === 'not-available' || payload.status === 'error') {
+          updateResetTimerRef.current = setTimeout(() => {
+            setUpdateState({ status: 'idle' });
+          }, 3000);
+        }
+      });
+    }
+
+    // Silent background auto-update check on Android APK startup
+    let startupTimer: ReturnType<typeof setTimeout> | null = null;
+    if (window.electronAPI?.isAndroid && window.electronAPI?.checkForUpdates) {
+      startupTimer = setTimeout(() => {
+        silentCheckRef.current = true;
+        window.electronAPI?.checkForUpdates?.().catch(() => {
+          silentCheckRef.current = false;
+        });
+      }, 3500);
+    }
+
+    return () => {
+      if (unsubscribeUpdate) unsubscribeUpdate();
+      if (startupTimer) clearTimeout(startupTimer);
+      if (updateResetTimerRef.current) clearTimeout(updateResetTimerRef.current);
+    };
   }, []);
+
+  const handleVersionOrUpdateAction = () => {
+    if (updateState.status === 'checking' || updateState.status === 'downloading') return;
+    if (
+      updateState.status === 'available' ||
+      updateState.status === 'downloaded' ||
+      updateState.status === 'permission-required'
+    ) {
+      window.electronAPI?.downloadAndInstallUpdate?.();
+      return;
+    }
+    silentCheckRef.current = false;
+    setUpdateState({ status: 'checking' });
+    if (updateResetTimerRef.current) clearTimeout(updateResetTimerRef.current);
+    updateResetTimerRef.current = setTimeout(() => {
+      setUpdateState((prev) => (prev.status === 'checking' ? { status: 'idle' } : prev));
+    }, 12000);
+    window.electronAPI?.checkForUpdates?.();
+  };
+
+  let versionLabel = `v${appVersion}`;
+  if (updateState.status === 'checking') {
+    versionLabel = `v${appVersion} · Checking...`;
+  } else if (updateState.status === 'available') {
+    versionLabel = `v${appVersion} · Update v${updateState.version || 'ready'}`;
+  } else if (updateState.status === 'downloading') {
+    versionLabel = `v${appVersion} · Downloading ${updateState.percent ?? 0}%`;
+  } else if (updateState.status === 'downloaded') {
+    versionLabel = `v${appVersion} · Install v${updateState.version || 'ready'}`;
+  } else if (updateState.status === 'permission-required') {
+    versionLabel = `v${appVersion} · Allow & tap to install`;
+  } else if (updateState.status === 'not-available') {
+    versionLabel = `v${appVersion} · Up to date`;
+  } else if (updateState.status === 'error') {
+    versionLabel = `v${appVersion} · Offline`;
+  }
+
+  const hasPendingUpdate =
+    updateState.status === 'available' ||
+    updateState.status === 'downloading' ||
+    updateState.status === 'downloaded' ||
+    updateState.status === 'permission-required';
 
   // Expanded trees: main task view + Lists drawer nested tree
   const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(new Set());
@@ -258,6 +349,48 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     };
     window.addEventListener('mintasker:add-subtask-to-selected' as any, handleChainSubtask);
     return () => window.removeEventListener('mintasker:add-subtask-to-selected' as any, handleChainSubtask);
+  }, []);
+
+  // Handle Android hardware / swipe-back gesture cleanly
+  const backStateRef = useRef({
+    noteSheetMode,
+    isListsOpen,
+    isDrilledDown,
+    activeActionTaskId,
+    onNavigateBack,
+  });
+  backStateRef.current = {
+    noteSheetMode,
+    isListsOpen,
+    isDrilledDown,
+    activeActionTaskId,
+    onNavigateBack,
+  };
+
+  useEffect(() => {
+    const handleAndroidBack = () => {
+      const st = backStateRef.current;
+      if (st.noteSheetMode !== 'closed') {
+        setNoteSheetMode('closed');
+        return;
+      }
+      if (st.isListsOpen) {
+        setIsListsOpen(false);
+        setIsListsFullscreen(false);
+        return;
+      }
+      if (st.activeActionTaskId) {
+        setActiveActionTaskId(null);
+        return;
+      }
+      if (st.isDrilledDown) {
+        st.onNavigateBack();
+        return;
+      }
+      window.electronAPI?.minimizeApp?.();
+    };
+    window.addEventListener('mintasker:android-back', handleAndroidBack);
+    return () => window.removeEventListener('mintasker:android-back', handleAndroidBack);
   }, []);
 
   // Global press-and-hold drag & drop listeners (touch + pointer)
@@ -1492,6 +1625,38 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
       {/* Bottom Auto-Save Task Input Bar + Subtle Note Peek Handle */}
       <div className="shrink-0 px-3.5 pt-1 pb-3 bg-black border-t border-white/10 flex flex-col gap-1.5 relative">
+        {/* In-App APK Auto-Update Banner (appears only when an update is available/downloading) */}
+        {hasPendingUpdate && !updateBannerDismissed && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-full bg-black border border-white/35 text-xs text-white/90 animate-app-in">
+            <button
+              type="button"
+              onClick={handleVersionOrUpdateAction}
+              className="flex items-center gap-1.5 min-w-0 flex-1 active:text-white text-left"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0 text-white/75" />
+              <span className="truncate">
+                {updateState.status === 'downloading'
+                  ? `Downloading v${updateState.version || ''} · ${updateState.percent ?? 0}%`
+                  : updateState.status === 'downloaded'
+                  ? `Install update v${updateState.version || ''}`
+                  : updateState.status === 'permission-required'
+                  ? `Allow installs, then tap to install v${updateState.version || ''}`
+                  : `Update v${updateState.version || ''} · Tap to install`}
+              </span>
+            </button>
+            {updateState.status !== 'downloading' && (
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="p-0.5 text-white/40 active:text-white shrink-0"
+                aria-label="Dismiss update banner"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Subtle transient action toast */}
         {actionToast && (
           <div className="pointer-events-none self-center mb-0.5 px-3 py-1 rounded-full bg-black border border-white/25 text-xs text-white/80 animate-app-in">
@@ -1891,11 +2056,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             )}
           </div>
 
-          {/* Drawer Footer: Version (bottom-left) + Single Data Folder Picker icon (bottom-right) */}
-          <div className="pt-3 mt-3 border-t border-white/10 flex items-center justify-between text-white/35">
-            <span className="font-sans font-normal text-xs text-white/40 tracking-wide">
-              v{appVersion}
-            </span>
+          {/* Drawer Footer: Version / Auto-Update (bottom-left) + Single Data Folder Picker icon (bottom-right) */}
+          <div className="pt-3 mt-3 border-t border-white/10 flex items-center justify-between gap-2 text-white/35">
+            <button
+              type="button"
+              onClick={handleVersionOrUpdateAction}
+              className={`font-sans font-normal text-xs tracking-wide text-left truncate transition-colors ${
+                hasPendingUpdate ? 'text-white/90 active:text-white' : 'text-white/40 active:text-white'
+              }`}
+            >
+              {versionLabel}
+            </button>
             <button
               type="button"
               onClick={async () => {
@@ -1903,7 +2074,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               }}
               title={currentDataDir ? `Data folder: ${currentDataDir}` : 'Choose data folder'}
               aria-label="Choose data folder"
-              className="p-1.5 text-white/45 active:text-white transition-colors"
+              className="p-1.5 text-white/45 active:text-white transition-colors shrink-0"
             >
               <Folder className="w-4 h-4" strokeWidth={1.7} />
             </button>

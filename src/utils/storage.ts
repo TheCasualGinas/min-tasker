@@ -5,10 +5,12 @@ declare global {
     electronAPI?: {
       platform: string;
       isElectron: boolean;
+      isAndroid?: boolean;
       getDataDir: () => Promise<string>;
       getDataDirStatus?: () => Promise<{ configured: boolean; dataDir: string | null }>;
       chooseDataDir: () => Promise<string | null>;
       createDataDir?: (folderName?: string) => Promise<string | null>;
+      useInternalStorage?: () => Promise<string | null>;
       openDataDir: () => Promise<boolean>;
       loadLocalData: () => Promise<{ tasks: Task[]; lists: TaskList[] } | null>;
       saveLocalData: (data: { tasks: Task[]; lists: TaskList[] }) => Promise<boolean>;
@@ -16,9 +18,12 @@ declare global {
       getAppVersion?: () => Promise<string>;
       checkForUpdates?: () => Promise<{ status: string; version?: string; message?: string }>;
       quitAndInstallUpdate?: () => Promise<boolean>;
+      downloadAndInstallUpdate?: () => Promise<{ status: string; version?: string; message?: string }>;
       onUpdateStatus?: (
         callback: (payload: { status: string; version?: string; percent?: number; message?: string }) => void
       ) => () => void;
+      onHardwareBack?: (callback: () => void) => () => void;
+      minimizeApp?: () => Promise<void>;
       getZoomFactor?: () => Promise<number>;
       adjustZoom?: (delta: number) => Promise<number>;
       onZoomChanged?: (callback: (factor: number) => void) => () => void;

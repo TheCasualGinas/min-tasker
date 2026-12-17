@@ -60,7 +60,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.4');
+  const [version, setVersion] = useState<string>('1.0.5');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -605,6 +605,15 @@ export const App: React.FC = () => {
     }
   };
 
+  // Android quick-start local app storage (user can link a Syncthing folder anytime later)
+  const handleUseInternalStorage = async () => {
+    if (!window.electronAPI?.useInternalStorage) return;
+    const dir = await window.electronAPI.useInternalStorage();
+    if (dir) {
+      await loadSelectedVault(dir, true);
+    }
+  };
+
   // Handler when TitleBar selects a different sync folder directly
   const handleReloadFromDisk = async (selectedDir?: string) => {
     const dir = selectedDir || (await window.electronAPI?.getDataDir?.()) || '';
@@ -620,11 +629,12 @@ export const App: React.FC = () => {
     setIsRightOpen(true);
   };
 
-  // Detect Mobile Viewport (< 768px on web/Android, or ?mobile=1 for preview; Desktop Electron stays PC layout when zoomed/resized)
+  // Detect Mobile Viewport (Android APK always mobile, web < 768px, or ?mobile=1; Desktop Electron stays PC layout)
   const checkIsMobile = () => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
     if (params.get('mobile') === '1') return true;
+    if (window.electronAPI?.isAndroid) return true;
     if (window.electronAPI?.isElectron) return false;
     return window.innerWidth < 768;
   };
@@ -881,6 +891,22 @@ export const App: React.FC = () => {
     };
     window.addEventListener('mintasker:open-notes', handleOpenNotes);
     return () => window.removeEventListener('mintasker:open-notes', handleOpenNotes);
+  }, []);
+
+  // Route Android hardware / swipe-back gesture gracefully
+  useEffect(() => {
+    if (!window.electronAPI?.onHardwareBack) return;
+    return window.electronAPI.onHardwareBack(() => {
+      if (movingTaskIdRef.current) {
+        setMovingTaskId(null);
+        return;
+      }
+      if (vaultStatusRef.current !== 'ready') {
+        window.electronAPI?.minimizeApp?.();
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('mintasker:android-back'));
+    });
   }, []);
 
   // Auto-hide scrollbars: hidden by default, visible only while actively scrolling
@@ -1521,6 +1547,7 @@ export const App: React.FC = () => {
       <VaultSetupView
         onOpenExisting={handleOpenExistingFolder}
         onCreateNew={handleCreateNewFolder}
+        onUseLocalStorage={window.electronAPI?.isAndroid ? handleUseInternalStorage : undefined}
       />
     );
   }
