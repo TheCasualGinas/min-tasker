@@ -410,6 +410,118 @@ export function setSubtreeCompleted(task: Task, completed: boolean): Task {
   };
 }
 
+/**
+ * Returns true if `subtasks` contains at least one non-divider task and all non-divider tasks are completed.
+ */
+export function areAllRealSubtasksCompleted(subtasks: Task[] | undefined): boolean {
+  if (!subtasks || subtasks.length === 0) return false;
+  const real = subtasks.filter((st) => !isDividerTask(st));
+  return real.length > 0 && real.every((st) => st.completed);
+}
+
+export interface SubtaskToggleResult {
+  tasks: Task[];
+  rootTask: Task | null;
+  rootCompletedChanged: boolean;
+}
+
+/**
+ * Toggles a subtask (cascading down to its own descendants), sorts completed subtasks below active ones,
+ * and bubbles completion status up through every ancestor:
+ * - If all real (non-divider) subtasks of an ancestor are completed -> ancestor auto-completes (recursively up to root).
+ * - If a subtask is uncompleted while an ancestor was completed -> ancestor auto-uncompletes (recursively up to root).
+ */
+export function toggleSubtaskAndSyncAncestors(
+  tasks: Task[],
+  taskId: string,
+  nextCompleted: boolean
+): SubtaskToggleResult {
+  const path = findTaskPath(tasks, taskId);
+  if (!path || path.length < 2) {
+    return { tasks, rootTask: path ? path[0] : null, rootCompletedChanged: false };
+  }
+
+  let nextTasks = updateTaskInTree(tasks, taskId, (t) => setSubtreeCompleted(t, nextCompleted));
+  let changedChildId = taskId;
+  let rootCompletedChanged = false;
+
+  for (let i = path.length - 2; i >= 0; i--) {
+    const ancestorId = path[i].id;
+    const ancestor = findTaskById(nextTasks, ancestorId);
+    if (!ancestor) break;
+
+    const sortedSubtasks = sortSubtasksByCompletion(ancestor.subtasks || [], changedChildId);
+    const nextAncestorCompleted = nextCompleted
+      ? areAllRealSubtasksCompleted(sortedSubtasks)
+        ? true
+        : ancestor.completed
+      : false;
+
+    const stateChanged = nextAncestorCompleted !== ancestor.completed;
+
+    nextTasks = updateTaskInTree(nextTasks, ancestorId, (node) => ({
+      ...node,
+      completed: nextAncestorCompleted,
+      subtasks: sortedSubtasks,
+    }));
+
+    if (i === 0) {
+      rootCompletedChanged = stateChanged;
+    }
+
+    if (!stateChanged) {
+      break;
+    }
+    changedChildId = ancestorId;
+  }
+
+  return {
+    tasks: nextTasks,
+    rootTask: findTaskById(nextTasks, path[0].id),
+    rootCompletedChanged,
+  };
+}
+
+/**
+ * Appends a new incomplete subtask under `parentTaskId`, keeps incomplete subtasks sorted above completed ones,
+ * and uncompletes any completed ancestors (for normal lists) so a parent with a fresh incomplete subtask stays active.
+ */
+export function addSubtaskAndSyncAncestors(
+  tasks: Task[],
+  parentTaskId: string,
+  newSubtask: Task
+): Task[] {
+  const path = findTaskPath(tasks, parentTaskId);
+  let nextTasks = addSubtaskInTree(tasks, parentTaskId, newSubtask);
+  if (!path || path.length === 0) return nextTasks;
+
+  const isRootInCompleted = isCompletedList(path[0].listId);
+  let changedChildId = newSubtask.id;
+
+  for (let i = path.length - 1; i >= 0; i--) {
+    const ancestorId = path[i].id;
+    const ancestor = findTaskById(nextTasks, ancestorId);
+    if (!ancestor) break;
+
+    const sortedSubtasks = sortSubtasksByCompletion(ancestor.subtasks || [], changedChildId);
+    const shouldUncomplete = !isRootInCompleted && ancestor.completed;
+    const nextCompleted = shouldUncomplete ? false : ancestor.completed;
+
+    nextTasks = updateTaskInTree(nextTasks, ancestorId, (node) => ({
+      ...node,
+      completed: nextCompleted,
+      subtasks: sortedSubtasks,
+    }));
+
+    if (!shouldUncomplete) {
+      break;
+    }
+    changedChildId = ancestorId;
+  }
+
+  return nextTasks;
+}
+
 export type DropPlacement = 'before' | 'after' | 'inside';
 
 /**
