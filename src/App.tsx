@@ -11,6 +11,13 @@ import { MoveTaskModal } from './components/MoveTaskModal';
 import { Task, TaskList, SubTask } from './types';
 import { loadTasks, loadLists, saveTasks, saveLists, persistToDisk, normalizeTask, normalizeList } from './utils/storage';
 import {
+  COMPLETED_LIST_ID,
+  isCompletedList,
+  ensureCompletedList,
+  isDividerTask,
+  createDivider,
+  formatTimestamp,
+  sortSubtasksByCompletion,
   findTaskById,
   findTaskPath,
   findSiblingContext,
@@ -22,6 +29,7 @@ import {
   cloneTaskTreeWithNewIds,
   updateSubtreeListId,
   isDescendantOrSelf,
+  insertTaskBeforeInTree,
   insertTaskAfterInTree,
   setSubtreeCompleted,
   moveTaskRelativeInTree,
@@ -63,7 +71,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.8');
+  const [version, setVersion] = useState<string>('1.0.9');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -309,10 +317,11 @@ interface HistorySnapshot {
 
 export const App: React.FC = () => {
   const [tasks, setTasks] = useState<Task[]>(() => loadTasks());
-  const [lists, setLists] = useState<TaskList[]>(() => loadLists());
+  const [lists, setLists] = useState<TaskList[]>(() => ensureCompletedList(loadLists()));
   const [activeListId, setActiveListId] = useState<string>(() => {
-    const loaded = loadLists();
-    return loaded.length > 0 ? loaded[0].id : '';
+    const loaded = ensureCompletedList(loadLists());
+    const firstNormal = loaded.find((l) => !isCompletedList(l));
+    return firstNormal ? firstNormal.id : loaded.length > 0 ? loaded[0].id : '';
   });
 
   // Undo / Redo history stacks
@@ -417,7 +426,7 @@ export const App: React.FC = () => {
   };
 
   const resolveLastEditedScopeTaskId = (): string | null => {
-    const scope = getCurrentScopeTasksFromRef();
+    const scope = getCurrentScopeTasksFromRef().filter((t) => !isDividerTask(t));
     if (scope.length === 0) return null;
     const recorded = lastEditedRootTaskIdRef.current;
     if (recorded && scope.some((t) => t.id === recorded)) {
@@ -509,9 +518,10 @@ export const App: React.FC = () => {
   const skipNextDiskWriteRef = useRef<boolean>(false);
 
   const applyDiskData = (diskData: { tasks: Task[]; lists: TaskList[] }, keepCurrentList = true) => {
-    const normalizedLists = Array.isArray(diskData.lists)
+    const rawLists = Array.isArray(diskData.lists)
       ? diskData.lists.filter(Boolean).map(normalizeList)
       : [];
+    const normalizedLists = ensureCompletedList(rawLists);
     const normalizedTasks = Array.isArray(diskData.tasks)
       ? diskData.tasks.filter(Boolean).map((t) => normalizeTask(t))
       : [];
@@ -524,13 +534,16 @@ export const App: React.FC = () => {
       setLists(normalizedLists);
       const currentActive = activeListIdRef.current;
       if (!keepCurrentList || !normalizedLists.some((l) => l.id === currentActive)) {
-        setActiveListId(normalizedLists[0].id);
+        const firstNormal = normalizedLists.find((l) => !isCompletedList(l));
+        setActiveListId(firstNormal ? firstNormal.id : normalizedLists[0].id);
       }
     }
   };
 
   const initializeFreshVaultState = () => {
-    const starterLists: TaskList[] = [{ id: 'list-general', name: 'general', description: '' }];
+    const starterLists: TaskList[] = ensureCompletedList([
+      { id: 'list-general', name: 'general', description: '' },
+    ]);
     const starterTasks: Task[] = [];
     skipNextDiskWriteRef.current = true;
     setLists(starterLists);
@@ -773,13 +786,19 @@ export const App: React.FC = () => {
           }
         }
 
-        // Ctrl + D: Duplicate selected task right below it
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !e.shiftKey && !e.altKey) {
-          if (selectedTaskIdRef.current) {
-            e.preventDefault();
-            handleDuplicateTask(selectedTaskIdRef.current);
-            return;
+        // Ctrl + D: Add a Divider (inserts after selected task at same level, or at bottom of current view)
+        // Ctrl + Shift + D: Duplicate selected task
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !e.altKey) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            if (selectedTaskIdRef.current) {
+              handleDuplicateTask(selectedTaskIdRef.current);
+            }
+          } else {
+            const selId = selectedTaskIdRef.current;
+            handleInsertDivider(selId, selId ? 'after' : 'end');
           }
+          return;
         }
 
         // Ctrl + M: Open "Move task to ->" modal for selected task
@@ -1093,22 +1112,193 @@ export const App: React.FC = () => {
     : tasks.filter((t) => t.listId === activeListId);
 
   // Selected task for notes:
-  // If a specific task is selected (clicked): that task.
-  // If no task is selected, but drilled down into a task: that drilled task (e.g. Âm nhạc).
-  // If at root list and nothing selected: null (shows active list note, e.g. Lộ trình).
-  const selectedTask = selectedTaskId
-    ? findTaskById(tasks, selectedTaskId) || null
-    : currentParentTask;
+  // Dividers cannot hold notes, so selecting a divider falls back cleanly to currentParentTask / activeList.
+  const selectedTaskObj = selectedTaskId ? findTaskById(tasks, selectedTaskId) : null;
+  const selectedTask =
+    selectedTaskObj && !isDividerTask(selectedTaskObj) ? selectedTaskObj : currentParentTask;
 
   // Handlers with Undo/Redo Snapshots
   const lastNoteSnapshotRef = useRef<number>(0);
 
+  const parseSourceListNameFromNotes = (notes: string): string | null => {
+    if (!notes) return null;
+    const matches = Array.from(notes.matchAll(/^Source:\s*(.+)$/gm));
+    if (matches.length === 0) return null;
+    const rawPath = matches[matches.length - 1][1].trim();
+    const firstPart = rawPath
+      .split('/')
+      .map((s) => s.trim())
+      .filter(Boolean)[0];
+    return firstPart || null;
+  };
+
   const handleToggleTaskComplete = (taskId: string) => {
+    const targetTask = findTaskById(tasksRef.current, taskId);
+    if (!targetTask || isDividerTask(targetTask)) return;
+
+    const ctx = findSiblingContext(tasksRef.current, taskId);
+    const nextCompleted = !targetTask.completed;
+    const isSubtask = Boolean(ctx && ctx.parentId !== null);
+
+    // Subtask: never jumps to Completed list; toggles subtree & sorts completed subtasks to bottom (with auto-divider)
+    if (isSubtask && ctx && ctx.parentId) {
+      const parentId = ctx.parentId;
+      recordLastEditedTask(taskId);
+      takeSnapshot();
+      setTasks((prev) => {
+        const updated = updateTaskInTree(prev, taskId, (t) => setSubtreeCompleted(t, nextCompleted));
+        return updateTaskInTree(updated, parentId, (parent) => ({
+          ...parent,
+          subtasks: sortSubtasksByCompletion(parent.subtasks || [], taskId),
+        }));
+      });
+      return;
+    }
+
+    // Main task marked COMPLETED inside a normal list -> append timestamp & full path to note, move to Completed list
+    if (nextCompleted && !isCompletedList(targetTask.listId)) {
+      takeSnapshot();
+      const sourceList = listsRef.current.find((l) => l.id === targetTask.listId);
+      const sourceListName = sourceList?.name || 'List';
+      const fullPath = [sourceListName, targetTask.title];
+      const stamp = formatTimestamp();
+      const metaBlock = `Completed: ${stamp}\nSource: ${fullPath.join(' / ')}`;
+      const nextNotes =
+        targetTask.notes && targetTask.notes.trim().length > 0
+          ? `${targetTask.notes.trimEnd()}\n\n${metaBlock}`
+          : metaBlock;
+
+      const completedSubtree = setSubtreeCompleted(
+        {
+          ...targetTask,
+          notes: nextNotes,
+          originListId: sourceList?.id || targetTask.listId,
+          originListName: sourceListName,
+          originPath: fullPath,
+        },
+        true
+      );
+      const archivedTask = updateSubtreeListId(completedSubtree, COMPLETED_LIST_ID);
+
+      setLists((prev) => ensureCompletedList(prev));
+      setTasks((prev) => [archivedTask, ...deleteTaskInTree(prev, taskId)]);
+
+      const curSelected = selectedTaskIdRef.current;
+      if (curSelected && isDescendantOrSelf(tasksRef.current, taskId, curSelected)) {
+        setSelectedTaskId(null);
+      }
+      const curDrill = drillDownPathRef.current;
+      const badIdx = curDrill.findIndex((id) => isDescendantOrSelf(tasksRef.current, taskId, id));
+      if (badIdx !== -1) {
+        setDrillDownPath(curDrill.slice(0, badIdx));
+      }
+
+      showActionToast('Moved to Completed');
+      return;
+    }
+
+    // Main task UNTICKED inside Completed list -> restore to original list (auto-creating if deleted) & log restore date
+    if (!nextCompleted && isCompletedList(targetTask.listId)) {
+      takeSnapshot();
+      const currentLists = listsRef.current;
+      const fallbackName =
+        targetTask.originListName ||
+        parseSourceListNameFromNotes(targetTask.notes || '') ||
+        'Restored';
+
+      let targetList =
+        (targetTask.originListId &&
+          !isCompletedList(targetTask.originListId) &&
+          currentLists.find((l) => l.id === targetTask.originListId)) ||
+        currentLists.find(
+          (l) => !isCompletedList(l) && l.name.trim().toLowerCase() === fallbackName.trim().toLowerCase()
+        ) ||
+        null;
+
+      if (!targetList) {
+        const createdList: TaskList = {
+          id:
+            targetTask.originListId && !isCompletedList(targetTask.originListId)
+              ? targetTask.originListId
+              : `list-${Date.now()}`,
+          name: fallbackName,
+          description: '',
+        };
+        targetList = createdList;
+        setLists((prev) => ensureCompletedList([...prev, createdList]));
+      }
+
+      const restoreLine = `Restored: ${formatTimestamp()}`;
+      const nextNotes =
+        targetTask.notes && targetTask.notes.trim().length > 0
+          ? `${targetTask.notes.trimEnd()}\n${restoreLine}`
+          : restoreLine;
+
+      const restoredSubtree = setSubtreeCompleted(
+        {
+          ...targetTask,
+          notes: nextNotes,
+          originListId: targetList.id,
+          originListName: targetList.name,
+        },
+        false
+      );
+      const restoredTask = updateSubtreeListId(restoredSubtree, targetList.id);
+
+      setTasks((prev) => [...deleteTaskInTree(prev, taskId), restoredTask]);
+
+      const curSelected = selectedTaskIdRef.current;
+      if (curSelected && isDescendantOrSelf(tasksRef.current, taskId, curSelected)) {
+        setSelectedTaskId(null);
+      }
+      const curDrill = drillDownPathRef.current;
+      const badIdx = curDrill.findIndex((id) => isDescendantOrSelf(tasksRef.current, taskId, id));
+      if (badIdx !== -1) {
+        setDrillDownPath(curDrill.slice(0, badIdx));
+      }
+
+      showActionToast(`Restored to "${formatShortTitle(targetList.name)}"`);
+      return;
+    }
+
+    // Fallback toggle
     recordLastEditedTask(taskId);
     takeSnapshot();
     setTasks((prev) =>
-      updateTaskInTree(prev, taskId, (t) => setSubtreeCompleted(t, !t.completed))
+      updateTaskInTree(prev, taskId, (t) => setSubtreeCompleted(t, nextCompleted))
     );
+  };
+
+  // Insert a Divider item (same-level or root) via Ctrl+D, Right-Click Slice on PC, or Left->Right Slice on Mobile
+  const handleInsertDivider = (
+    targetTaskId?: string | null,
+    placement: 'before' | 'after' | 'end' = 'after'
+  ) => {
+    const curListId = activeListIdRef.current;
+    if (isCompletedList(curListId)) return;
+
+    takeSnapshot();
+    if (targetTaskId && (placement === 'before' || placement === 'after')) {
+      const targetObj = findTaskById(tasksRef.current, targetTaskId);
+      const divider = createDivider(targetObj?.listId || curListId);
+      setTasks((prev) => {
+        const res =
+          placement === 'before'
+            ? insertTaskBeforeInTree(prev, targetTaskId, divider)
+            : insertTaskAfterInTree(prev, targetTaskId, divider);
+        return res.inserted ? res.tasks : [...prev, divider];
+      });
+      return;
+    }
+
+    const divider = createDivider(curListId);
+    const curDrill = drillDownPathRef.current;
+    const curParentId = curDrill.length > 0 ? curDrill[curDrill.length - 1] : null;
+    if (curParentId) {
+      setTasks((prev) => addSubtaskInTree(prev, curParentId, divider));
+    } else {
+      setTasks((prev) => [...prev, divider]);
+    }
   };
 
   // Requirement: Task mới sẽ luôn ở dưới task cũ (appended to bottom)
@@ -1428,23 +1618,24 @@ export const App: React.FC = () => {
       id: `list-${Date.now()}`,
       name,
     };
-    setLists((prev) => [...prev, newList]);
+    setLists((prev) => ensureCompletedList([...prev, newList]));
     setActiveListId(newList.id);
     setDrillDownPath([]);
     setSelectedTaskId(null);
   };
 
-  // Requirement: Khi xoá 1 list, vị trí sẽ tự động nhảy lên list bên trên list bị xoá
+  // Requirement: Khi xoá 1 list, vị trí sẽ tự động nhảy lên list bên trên list bị xoá (Completed list cannot be deleted)
   const handleDeleteList = (listId: string) => {
+    if (isCompletedList(listId)) return;
     takeSnapshot();
     const deletedIndex = lists.findIndex((l) => l.id === listId);
-    const remaining = lists.filter((l) => l.id !== listId);
+    const remaining = ensureCompletedList(lists.filter((l) => l.id !== listId));
     setLists(remaining);
     setTasks((prev) => prev.filter((t) => t.listId !== listId));
     setDrillDownPath([]);
     if (activeListId === listId) {
       if (remaining.length > 0) {
-        const nextIndex = Math.max(0, deletedIndex - 1);
+        const nextIndex = Math.max(0, Math.min(deletedIndex - 1, remaining.length - 1));
         setActiveListId(remaining[nextIndex].id);
       } else {
         setActiveListId('');
@@ -1453,8 +1644,9 @@ export const App: React.FC = () => {
     }
   };
 
-  // Rename handlers
+  // Rename handlers (Completed list cannot be renamed)
   const handleRenameList = (listId: string, newName: string) => {
+    if (isCompletedList(listId)) return;
     takeSnapshot();
     setLists((prev) =>
       prev.map((l) => (l.id === listId ? { ...l, name: newName } : l))
@@ -1472,14 +1664,27 @@ export const App: React.FC = () => {
     );
   };
 
-  // Reorder handlers
+  // Reorder handlers (Completed list stays locked at bottom)
   const handleReorderLists = (fromIndex: number, toIndex: number) => {
+    const current = listsRef.current;
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= current.length ||
+      toIndex >= current.length
+    ) {
+      return;
+    }
+    if (isCompletedList(current[fromIndex]) || isCompletedList(current[toIndex])) {
+      return;
+    }
     takeSnapshot();
     setLists((prev) => {
       const next = [...prev];
       const [moved] = next.splice(fromIndex, 1);
+      if (!moved || isCompletedList(moved)) return prev;
       next.splice(toIndex, 0, moved);
-      return next;
+      return ensureCompletedList(next);
     });
   };
 
@@ -1631,6 +1836,7 @@ export const App: React.FC = () => {
           onMoveTaskRelative={handleMoveTaskRelative}
           onPromoteTaskToScopeEnd={handlePromoteTaskToScopeEnd}
           onShiftEnterFallback={handleShiftEnterFallback}
+          onInsertDivider={handleInsertDivider}
           onCopyTask={handleCopyTask}
           onMoveTask={(taskId) => setMovingTaskId(taskId)}
         />
@@ -1728,6 +1934,7 @@ export const App: React.FC = () => {
           onReorderSubtasks={handleReorderSubtasks}
           onMoveTaskRelative={handleMoveTaskRelative}
           onPromoteTaskToScopeEnd={handlePromoteTaskToScopeEnd}
+          onInsertDivider={handleInsertDivider}
           onCopyTask={handleCopyTask}
           onPasteTask={handlePasteTask}
           onClearCopiedTask={() => setCopiedTask(null)}

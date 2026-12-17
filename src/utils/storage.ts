@@ -69,17 +69,27 @@ export function normalizeTask(t: any, defaultListId?: string): Task {
   const id = t?.id ? String(t.id) : `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const validListId = typeof defaultListId === 'string' ? defaultListId : 'list-work';
   const listId = t?.listId ? String(t.listId) : validListId;
-  return {
+  const isDivider = t?.type === 'divider';
+  const base: Task = {
     id,
-    title: typeof t?.title === 'string' ? t.title : '',
-    completed: Boolean(t?.completed),
+    title: isDivider ? '---' : typeof t?.title === 'string' ? t.title : '',
+    completed: isDivider ? false : Boolean(t?.completed),
     listId,
-    notes: typeof t?.notes === 'string' ? t.notes : '',
-    subtasks: Array.isArray(t?.subtasks)
+    notes: isDivider ? '' : typeof t?.notes === 'string' ? t.notes : '',
+    subtasks: isDivider
+      ? []
+      : Array.isArray(t?.subtasks)
       ? t.subtasks.map((st: any) => normalizeTask(st, listId))
       : [],
     createdAt: t?.createdAt || new Date().toISOString(),
   };
+  if (isDivider) base.type = 'divider';
+  if (typeof t?.originListId === 'string' && t.originListId) base.originListId = t.originListId;
+  if (typeof t?.originListName === 'string' && t.originListName) base.originListName = t.originListName;
+  if (Array.isArray(t?.originPath) && t.originPath.length > 0) {
+    base.originPath = t.originPath.map(String);
+  }
+  return base;
 }
 
 export function normalizeList(l: any): TaskList {

@@ -7,10 +7,11 @@ import {
   GripVertical,
   FileText,
   ArrowLeft,
-  ArrowRight
+  ArrowRight,
+  CheckCircle2
 } from 'lucide-react';
 import { Task, TaskList } from '../types';
-import { flattenTasks } from '../utils/taskTree';
+import { flattenTasks, isCompletedList, isDividerTask } from '../utils/taskTree';
 
 interface SidebarListsProps {
   lists: TaskList[];
@@ -100,7 +101,9 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
 
   const isSearching = searchQuery.trim().length > 0;
   const searchResults = isSearching
-    ? flattenTasks(tasks).filter(t => t.title.toLowerCase().includes(searchQuery.toLowerCase()))
+    ? flattenTasks(tasks).filter(
+        (t) => !isDividerTask(t) && t.title.toLowerCase().includes(searchQuery.toLowerCase())
+      )
     : [];
 
   return (
@@ -200,125 +203,150 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
         /* Draggable List Collections */
         <div className="overflow-y-auto space-y-1 pr-1 flex-1 min-h-[160px]">
           {lists.map((list, index) => {
+            const isLocked = isCompletedList(list);
             const isActive = activeListId === list.id;
             const isDragging = draggedIndex === index;
-            const isConfirming = confirmDeleteListId === list.id;
-            const isRenaming = renamingListId === list.id;
+            const isConfirming = !isLocked && confirmDeleteListId === list.id;
+            const isRenaming = !isLocked && renamingListId === list.id;
+            const completedCount = isLocked
+              ? tasks.filter((t) => t.listId === list.id && !isDividerTask(t)).length
+              : 0;
 
             return (
-              <div
-                key={list.id}
-                draggable={!isConfirming && !isRenaming}
-                onDragStart={(e) => {
-                  setDraggedIndex(index);
-                  e.dataTransfer.effectAllowed = 'move';
-                  try {
-                    e.dataTransfer.setData('text/plain', `list-${index}`);
-                  } catch {}
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (draggedIndex !== null && draggedIndex !== index) {
-                    onReorderLists(draggedIndex, index);
-                  }
-                  setDraggedIndex(null);
-                }}
-                onDragEnd={() => setDraggedIndex(null)}
-                onClick={() => onSelectList(list.id)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setRenamingListId(list.id);
-                  setRenameValue(list.name);
-                }}
-                className={`group flex items-center justify-between rounded-xl cursor-grab active:cursor-grabbing transition-all ${
-                  isCenterMode ? 'px-4 py-2.5 text-base' : 'px-2 py-1.5 text-xs sm:text-sm'
-                } ${
-                  isDragging ? 'opacity-30 border border-dashed border-white/40' : ''
-                } ${
-                  isActive
-                    ? 'text-white bg-white/[0.06]'
-                    : 'text-white/40 hover:text-white/80 font-normal'
-                }`}
-              >
-                <div className="flex items-start gap-2 flex-1 min-w-0 pr-1">
-                  <div className={`flex items-center justify-center shrink-0 ${isCenterMode ? 'h-7' : 'h-5'}`}>
-                    <GripVertical className="w-3 h-3 opacity-0 group-hover:opacity-40 text-white" />
-                  </div>
-                  
-                  {/* Right-click to rename list */}
-                  {isRenaming ? (
-                    <input
-                      type="text"
-                      autoFocus
-                      spellCheck={false}
-                      autoCorrect="off"
-                      autoCapitalize="off"
-                      value={renameValue}
-                      onChange={(e) => setRenameValue(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          handleSaveRename(list.id);
-                        } else if (e.key === 'Escape') {
-                          setRenamingListId(null);
-                        }
-                      }}
-                      onBlur={() => handleSaveRename(list.id)}
-                      onClick={(e) => e.stopPropagation()}
-                      className={`bg-transparent border-b border-white text-white font-normal focus:outline-none w-full ${
-                        isCenterMode ? 'text-base leading-7' : 'text-xs sm:text-sm leading-5'
-                      }`}
-                    />
-                  ) : (
-                    <span className={`break-words whitespace-normal ${isCenterMode ? 'text-base leading-7' : 'text-xs sm:text-sm leading-5'}`} title="Right-click to rename">
-                      {list.name}
-                    </span>
-                  )}
-                </div>
-
-                {/* Delete button or Confirm Tab (Yes / No) */}
-                <div className={`flex items-center justify-center shrink-0 ${isCenterMode ? 'h-7' : 'h-5'}`}>
-                  {isConfirming ? (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="flex items-center gap-1 text-[11px] font-semibold text-white bg-black px-1.5 py-0.5 rounded-lg border border-white/25 shrink-0"
-                    >
-                      <span className="text-white/60">Delete?</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDeleteList(list.id);
-                          setConfirmDeleteListId(null);
-                        }}
-                        className="px-1 py-0.5 rounded text-rose-400 hover:text-rose-300 font-bold transition"
-                      >
-                        Yes
-                      </button>
-                      <span className="text-white/30">/</span>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteListId(null)}
-                        className="px-1 py-0.5 rounded text-white/60 hover:text-white transition"
-                      >
-                        No
-                      </button>
+              <React.Fragment key={list.id}>
+                {isLocked && <div className="my-2 border-t border-white/10" />}
+                <div
+                  draggable={!isLocked && !isConfirming && !isRenaming}
+                  onDragStart={(e) => {
+                    if (isLocked) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setDraggedIndex(index);
+                    e.dataTransfer.effectAllowed = 'move';
+                    try {
+                      e.dataTransfer.setData('text/plain', `list-${index}`);
+                    } catch {}
+                  }}
+                  onDragOver={(e) => {
+                    if (isLocked) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (!isLocked && draggedIndex !== null && draggedIndex !== index) {
+                      onReorderLists(draggedIndex, index);
+                    }
+                    setDraggedIndex(null);
+                  }}
+                  onDragEnd={() => setDraggedIndex(null)}
+                  onClick={() => onSelectList(list.id)}
+                  onContextMenu={(e) => {
+                    if (isLocked) return;
+                    e.preventDefault();
+                    setRenamingListId(list.id);
+                    setRenameValue(list.name);
+                  }}
+                  className={`group flex items-center justify-between rounded-xl transition-all ${
+                    isLocked ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+                  } ${
+                    isCenterMode ? 'px-4 py-2.5 text-base' : 'px-2 py-1.5 text-xs sm:text-sm'
+                  } ${
+                    isDragging ? 'opacity-30 border border-dashed border-white/40' : ''
+                  } ${
+                    isActive
+                      ? 'text-white bg-white/[0.06]'
+                      : 'text-white/40 hover:text-white/80 font-normal'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 flex-1 min-w-0 pr-1">
+                    <div className={`flex items-center justify-center shrink-0 ${isCenterMode ? 'h-7' : 'h-5'}`}>
+                      {isLocked ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-white/40" strokeWidth={1.75} />
+                      ) : (
+                        <GripVertical className="w-3 h-3 opacity-0 group-hover:opacity-40 text-white" />
+                      )}
                     </div>
-                  ) : (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDeleteListId(list.id);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 text-white/40 hover:text-white transition shrink-0"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
+
+                    {/* Right-click to rename list (disabled for locked Completed list) */}
+                    {isRenaming ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        spellCheck={false}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        value={renameValue}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            handleSaveRename(list.id);
+                          } else if (e.key === 'Escape') {
+                            setRenamingListId(null);
+                          }
+                        }}
+                        onBlur={() => handleSaveRename(list.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className={`bg-transparent border-b border-white text-white font-normal focus:outline-none w-full ${
+                          isCenterMode ? 'text-base leading-7' : 'text-xs sm:text-sm leading-5'
+                        }`}
+                      />
+                    ) : (
+                      <span
+                        className={`break-words whitespace-normal ${isCenterMode ? 'text-base leading-7' : 'text-xs sm:text-sm leading-5'}`}
+                        title={isLocked ? 'Completed archive (locked)' : 'Right-click to rename'}
+                      >
+                        {list.name}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Right side: count for Completed list, or Delete / Confirm for normal lists */}
+                  <div className={`flex items-center justify-center shrink-0 ${isCenterMode ? 'h-7' : 'h-5'}`}>
+                    {isLocked ? (
+                      completedCount > 0 && (
+                        <span className="text-[11px] text-white/30 px-1">{completedCount}</span>
+                      )
+                    ) : isConfirming ? (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1 text-[11px] font-semibold text-white bg-black px-1.5 py-0.5 rounded-lg border border-white/25 shrink-0"
+                      >
+                        <span className="text-white/60">Delete?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteList(list.id);
+                            setConfirmDeleteListId(null);
+                          }}
+                          className="px-1 py-0.5 rounded text-rose-400 hover:text-rose-300 font-bold transition"
+                        >
+                          Yes
+                        </button>
+                        <span className="text-white/30">/</span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteListId(null)}
+                          className="px-1 py-0.5 rounded text-white/60 hover:text-white transition"
+                        >
+                          No
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteListId(list.id);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 text-white/40 hover:text-white transition shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              </React.Fragment>
             );
           })}
 

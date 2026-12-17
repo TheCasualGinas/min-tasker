@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Search, X, ChevronRight, FolderInput } from 'lucide-react';
 import { Task, TaskList } from '../types';
 import { LShapeIcon } from './CenterTaskView';
-import { findSiblingContext, isDescendantOrSelf } from '../utils/taskTree';
+import { findSiblingContext, isDescendantOrSelf, isCompletedList, isDividerTask } from '../utils/taskTree';
 
 interface MoveTaskModalProps {
   movingTask: Task;
@@ -81,7 +81,11 @@ export const MoveTaskModal: React.FC<MoveTaskModalProps> = ({
 
     const walkTasks = (nodes: Task[], list: TaskList, ancestors: string[]) => {
       for (const node of nodes) {
-        if (node.id === movingTask.id || isDescendantOrSelf(allTasks, movingTask.id, node.id)) {
+        if (
+          isDividerTask(node) ||
+          node.id === movingTask.id ||
+          isDescendantOrSelf(allTasks, movingTask.id, node.id)
+        ) {
           continue;
         }
         const pathStr = [list.name, ...ancestors].join(' / ');
@@ -105,6 +109,7 @@ export const MoveTaskModal: React.FC<MoveTaskModalProps> = ({
     };
 
     for (const list of lists) {
+      if (isCompletedList(list)) continue;
       if (list.name.toLowerCase().includes(trimmed)) {
         results.push({
           key: `list-${list.id}`,
@@ -145,7 +150,7 @@ export const MoveTaskModal: React.FC<MoveTaskModalProps> = ({
 
   const renderTaskTargets = (listId: string, nodes: Task[], depth: number): React.ReactNode => {
     const validNodes = nodes.filter(
-      (n) => n.id !== movingTask.id && !isDescendantOrSelf(allTasks, movingTask.id, n.id)
+      (n) => !isDividerTask(n) && n.id !== movingTask.id && !isDescendantOrSelf(allTasks, movingTask.id, n.id)
     );
     if (validNodes.length === 0) return null;
 
@@ -153,7 +158,7 @@ export const MoveTaskModal: React.FC<MoveTaskModalProps> = ({
       <div className="space-y-0.5 mt-0.5">
         {validNodes.map((node) => {
           const validChildren = (node.subtasks || []).filter(
-            (c) => c.id !== movingTask.id && !isDescendantOrSelf(allTasks, movingTask.id, c.id)
+            (c) => !isDividerTask(c) && c.id !== movingTask.id && !isDescendantOrSelf(allTasks, movingTask.id, c.id)
           );
           const hasChildren = validChildren.length > 0;
           const isExpanded = expandedIds.has(node.id);
@@ -304,13 +309,16 @@ export const MoveTaskModal: React.FC<MoveTaskModalProps> = ({
               ))
             )
           ) : (
-            lists.map((list) => {
-              const listRootTasks = allTasks.filter(
-                (t) =>
-                  t.listId === list.id &&
-                  t.id !== movingTask.id &&
-                  !isDescendantOrSelf(allTasks, movingTask.id, t.id)
-              );
+            lists
+              .filter((list) => !isCompletedList(list))
+              .map((list) => {
+                const listRootTasks = allTasks.filter(
+                  (t) =>
+                    t.listId === list.id &&
+                    !isDividerTask(t) &&
+                    t.id !== movingTask.id &&
+                    !isDescendantOrSelf(allTasks, movingTask.id, t.id)
+                );
               const hasTasks = listRootTasks.length > 0;
               const isExpanded = expandedIds.has(list.id);
               const isCurrent = isCurrentDestination(list.id, null);

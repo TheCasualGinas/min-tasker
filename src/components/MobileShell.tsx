@@ -24,11 +24,19 @@ import {
   ClipboardPaste,
   Download,
   RefreshCw,
+  CheckCircle2,
 } from 'lucide-react';
 import { Task, TaskList } from '../types';
 import { LShapeIcon, FullViewIcon } from './CenterTaskView';
 import { ObsidianEditor, ObsidianEditorHandle } from './ObsidianEditor';
-import { flattenTasks, isDescendantOrSelf, DropPlacement } from '../utils/taskTree';
+import {
+  flattenTasks,
+  isDescendantOrSelf,
+  DropPlacement,
+  isCompletedList,
+  isDividerTask,
+  shouldRenderAutoCompletedDivider,
+} from '../utils/taskTree';
 
 interface MobileShellProps {
   lists: TaskList[];
@@ -64,6 +72,7 @@ interface MobileShellProps {
   onReorderSubtasks: (parentTaskId: string, fromIndex: number, toIndex: number) => void;
   onMoveTaskRelative?: (draggedId: string, targetId: string, placement: DropPlacement) => void;
   onPromoteTaskToScopeEnd?: (draggedId: string) => void;
+  onInsertDivider?: (targetTaskId?: string | null, placement?: 'before' | 'after' | 'end') => void;
   onCopyTask?: (taskId: string) => void;
   onPasteTask?: () => void;
   onClearCopiedTask?: () => void;
@@ -128,6 +137,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onReorderSubtasks,
   onMoveTaskRelative,
   onPromoteTaskToScopeEnd,
+  onInsertDivider,
   onCopyTask,
   onPasteTask,
   onClearCopiedTask,
@@ -142,7 +152,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [isListsOpen, setIsListsOpen] = useState(false);
   const [isListsFullscreen, setIsListsFullscreen] = useState(false);
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>('closed');
-  const [appVersion, setAppVersion] = useState<string>('1.0.8');
+  const [appVersion, setAppVersion] = useState<string>('1.0.9');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -324,9 +334,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const noteBodyScrollRef = useRef<HTMLDivElement>(null);
   const noteBodySwipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
 
-  // Task/subtask right-to-left swipe to open action toolbar
-  const rowSwipeRef = useRef<{ taskId: string; x: number; y: number; locked: 'h' | 'v' | null } | null>(null);
+  // Task/subtask swipe gestures:
+  // - Right -> Left opens action toolbar
+  // - Left -> Right (away from left edge > 56px) slices a Divider right below that task/subtask!
+  const rowSwipeRef = useRef<{ taskId: string; x: number; y: number; locked: 'h' | 'slice' | 'v' | null; sliceHaptic?: boolean } | null>(null);
   const [swipingRow, setSwipingRow] = useState<{ taskId: string; offsetX: number } | null>(null);
+  const [slicingRow, setSlicingRow] = useState<{ taskId: string; progress: number } | null>(null);
   const justSwipedRowRef = useRef(false);
 
   // Pull-to-refresh state
@@ -341,6 +354,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const isDrilledDown = drillDownTasks.length > 0;
   const currentDrilledTask = isDrilledDown ? drillDownTasks[drillDownTasks.length - 1] : null;
   const activeListName = activeList?.name || 'Tasks';
+  const isLockedCompletedView = Boolean(isCompletedList(activeListId) && !isDrilledDown);
 
   const scrollElementIntoView = (el: HTMLElement | null) => {
     if (!el || !taskStreamRef.current) return;
@@ -515,10 +529,18 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           }
 
           if (currentY >= r.top - 6 && currentY <= r.bottom + 6) {
+            const targetIsDivider = el.getAttribute('data-task-drop-divider') === 'true';
             const ratio = Math.max(0, Math.min(1, (currentY - r.top) / r.height));
-            let placement: DropPlacement = 'inside';
-            if (ratio < 0.28) placement = 'before';
-            else if (ratio > 0.72) placement = 'after';
+            let placement: DropPlacement;
+            if (targetIsDivider) {
+              placement = ratio < 0.5 ? 'before' : 'after';
+            } else if (ratio < 0.28) {
+              placement = 'before';
+            } else if (ratio > 0.72) {
+              placement = 'after';
+            } else {
+              placement = 'inside';
+            }
             nextTarget = { taskId: targetId, placement };
             break;
           }
@@ -814,13 +836,16 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
   };
 
-  // Row swipe: Right -> Left opens task/subtask action toolbar; Left -> Right closes if already open
+  // Row swipe:
+  // - Right -> Left opens task/subtask action toolbar
+  // - Left -> Right (if toolbar open) closes toolbar
+  // - Left -> Right (starting away from left edge > 56px, when toolbar closed) slices a Divider right below that task/subtask!
   const handleRowTouchStart = (e: React.TouchEvent, taskId: string) => {
     if (e.touches.length !== 1 || dragStateRef.current) return;
     const target = e.target as HTMLElement;
     if (target.closest('input, textarea')) return;
     const t = e.touches[0];
-    rowSwipeRef.current = { taskId, x: t.clientX, y: t.clientY, locked: null };
+    rowSwipeRef.current = { taskId, x: t.clientX, y: t.clientY, locked: null, sliceHaptic: false };
   };
 
   const handleRowTouchMove = (e: React.TouchEvent, taskId: string) => {
@@ -829,6 +854,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (dragStateRef.current) {
       rowSwipeRef.current = null;
       setSwipingRow(null);
+      setSlicingRow(null);
       return;
     }
     const t = e.touches[0];
@@ -843,6 +869,20 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           longPressTimerRef.current = null;
         }
         pendingPressRef.current = null;
+      } else if (
+        dx > 0 &&
+        Math.abs(dx) > Math.abs(dy) * 1.3 &&
+        start.x > 56 &&
+        activeActionTaskId !== taskId &&
+        !isLockedCompletedView &&
+        Boolean(onInsertDivider)
+      ) {
+        start.locked = 'slice';
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        pendingPressRef.current = null;
       } else {
         start.locked = 'v';
       }
@@ -851,6 +891,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (start.locked === 'h') {
       const offsetX = Math.max(-44, Math.min(0, dx * 0.55));
       setSwipingRow({ taskId, offsetX });
+    } else if (start.locked === 'slice') {
+      const progress = Math.max(0, Math.min(1, (dx - 12) / 56));
+      setSlicingRow({ taskId, progress });
+      if (dx >= 54 && !start.sliceHaptic) {
+        start.sliceHaptic = true;
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(12);
+          } catch {}
+        }
+      }
     }
   };
 
@@ -860,10 +911,23 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const t = e.changedTouches[0];
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
+    const wasSlice = start.locked === 'slice';
     rowSwipeRef.current = null;
     setSwipingRow(null);
+    setSlicingRow(null);
 
     if (dragStateRef.current) return;
+
+    if (wasSlice && dx >= 54 && Math.abs(dx) > Math.abs(dy) * 1.25 && !isLockedCompletedView) {
+      e.stopPropagation();
+      swipeStartRef.current = null;
+      onInsertDivider?.(taskId, 'after');
+      justSwipedRowRef.current = true;
+      setTimeout(() => {
+        justSwipedRowRef.current = false;
+      }, 260);
+      return;
+    }
 
     if (dx < -34 && Math.abs(dx) > Math.abs(dy) * 1.2) {
       e.stopPropagation();
@@ -879,6 +943,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       }, 260);
     } else if (dx > 34 && Math.abs(dx) > Math.abs(dy) * 1.2 && activeActionTaskId === taskId) {
       e.stopPropagation();
+      swipeStartRef.current = null;
       setActiveActionTaskId(null);
       justSwipedRowRef.current = true;
       setTimeout(() => {
@@ -972,8 +1037,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const dy = t.clientY - start.y;
     const dt = Date.now() - start.time;
 
-    // Left -> Right opens Lists drawer
-    if (dx > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 650) {
+    // Left -> Right from left edge (<= 56px) or blank space opens Lists drawer
+    if (
+      dx > 55 &&
+      Math.abs(dx) > Math.abs(dy) * 1.4 &&
+      dt < 650 &&
+      (start.startedOnBlank || start.x <= 56)
+    ) {
       commitDraftIfAny(false);
       commitInlineSubtaskIfAny('close');
       setIsListsOpen(true);
@@ -1091,6 +1161,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   };
 
   const startRenamingTaskAtEnd = (targetTask: Task) => {
+    if (isDividerTask(targetTask)) {
+      onDeleteTask(targetTask.id);
+      return;
+    }
     renamingTaskIdRef.current = targetTask.id;
     renameTaskValueRef.current = targetTask.title;
     setRenamingTaskId(targetTask.id);
@@ -1187,12 +1261,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   // Recursive nested task/subtask tree inside the Lists drawer
   const renderDrawerTaskNodes = (listId: string, nodes: Task[], depth: number): React.ReactNode => {
-    if (nodes.length === 0) return null;
+    const visibleNodes = nodes.filter((n) => !isDividerTask(n));
+    if (visibleNodes.length === 0) return null;
 
     return (
       <div className="space-y-0.5 mt-0.5">
-        {nodes.map((node) => {
-          const children = node.subtasks || [];
+        {visibleNodes.map((node) => {
+          const children = (node.subtasks || []).filter((c) => !isDividerTask(c));
           const hasChildren = children.length > 0;
           const isNodeExpanded = drawerExpandedIds.has(node.id);
           const isCurrentlyDrilled = currentDrilledTask?.id === node.id;
@@ -1283,9 +1358,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       >
         <div className="accordion-inner space-y-1">
           {subtasks.map((st, subIndex) => {
-            const isRenaming = renamingTaskId === st.id;
-            const hasChildren = (st.subtasks || []).length > 0;
-            const hasChildInput = inlineSubtaskParentId === st.id;
+            const isDivider = isDividerTask(st);
+            const isRenaming = !isDivider && renamingTaskId === st.id;
+            const hasChildren = !isDivider && (st.subtasks || []).length > 0;
+            const hasChildInput = !isDivider && inlineSubtaskParentId === st.id;
             const isActionsOpen = activeActionTaskId === st.id;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === st.id;
@@ -1296,6 +1372,103 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               dragState.treeDropTarget.taskId === st.id
                 ? dragState.treeDropTarget.placement
                 : null;
+            const showAutoCompletedDivider = shouldRenderAutoCompletedDivider(subtasks, subIndex);
+
+            if (isDivider) {
+              return (
+                <div
+                  key={st.id}
+                  className={`flex flex-col relative mx-0.5 ${isBeingDragged ? 'opacity-30' : ''}`}
+                >
+                  {dropPlacement === 'before' && (
+                    <div
+                      className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                      style={{ marginLeft: `${Math.min(depth, 4) * 18 + 6}px`, marginRight: '8px' }}
+                    />
+                  )}
+                  <div
+                    data-task-row="true"
+                    data-task-drop-id={st.id}
+                    data-task-drop-divider="true"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      startLongPress(e, 'tree-task', subGroupKey, subIndex, {
+                        parentId: parentTask.id,
+                        taskId: st.id,
+                        taskTitle: 'Divider',
+                      });
+                    }}
+                    onTouchStart={(e) => handleRowTouchStart(e, st.id)}
+                    onTouchMove={(e) => handleRowTouchMove(e, st.id)}
+                    onTouchEnd={(e) => handleRowTouchEnd(e, st.id)}
+                    onTouchCancel={() => {
+                      rowSwipeRef.current = null;
+                      setSwipingRow(null);
+                      setSlicingRow(null);
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (justDraggedRef.current || justSwipedRowRef.current) return;
+                      setActiveActionTaskId((prev) => (prev === st.id ? null : st.id));
+                    }}
+                    style={{
+                      paddingLeft: `${Math.min(depth, 4) * 18 + 6}px`,
+                      transform:
+                        swipingRow?.taskId === st.id
+                          ? `translateX(${swipingRow.offsetX}px)`
+                          : undefined,
+                      transition:
+                        swipingRow?.taskId === st.id
+                          ? 'none'
+                          : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+                    }}
+                    className="flex items-center gap-2.5 py-2.5 pr-3 rounded-2xl"
+                  >
+                    <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
+                    <div className="flex-1 h-[1px] bg-white/25" />
+                  </div>
+                  {isActionsOpen && (
+                    <div
+                      className="flex items-center gap-1.5 pb-1.5 animate-app-in"
+                      style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 34}px` }}
+                    >
+                      {onMoveTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveActionTaskId(null);
+                            onMoveTask(st.id);
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white"
+                        >
+                          <FolderInput className="w-3 h-3" />
+                          <span>Move</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveActionTaskId(null);
+                          onDeleteTask(st.id);
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/60 active:text-white"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  )}
+                  {dropPlacement === 'after' && (
+                    <div
+                      className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                      style={{ marginLeft: `${Math.min(depth, 4) * 18 + 6}px`, marginRight: '8px' }}
+                    />
+                  )}
+                </div>
+              );
+            }
 
             return (
               <div
@@ -1304,6 +1477,15 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   isBeingDragged ? 'opacity-30' : ''
                 }`}
               >
+                {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
+                {showAutoCompletedDivider && (
+                  <div
+                    className="flex items-center py-1.5 pr-3 pointer-events-none select-none"
+                    style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
+                  >
+                    <div className="flex-1 h-[1px] bg-white/20" />
+                  </div>
+                )}
                 {dropPlacement === 'before' && (
                   <div
                     className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
@@ -1329,6 +1511,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   onTouchCancel={() => {
                     rowSwipeRef.current = null;
                     setSwipingRow(null);
+                    setSlicingRow(null);
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1538,6 +1721,18 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   </div>
                 )}
 
+                {/* Live left-to-right slice divider preview below subtask */}
+                {slicingRow?.taskId === st.id && (
+                  <div
+                    className="h-[1.5px] bg-white/85 rounded-full my-1 pointer-events-none origin-left"
+                    style={{
+                      marginLeft: `${Math.min(depth, 4) * 18 + 6}px`,
+                      marginRight: '8px',
+                      transform: `scaleX(${Math.max(0.12, slicingRow.progress)})`,
+                    }}
+                  />
+                )}
+
                 {dropPlacement === 'after' && (
                   <div
                     className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
@@ -1655,8 +1850,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   // Search results inside Lists drawer
   const isSearching = searchQuery.trim().length > 0;
   const searchResults = isSearching
-    ? flattenTasks(allTasks).filter((t) =>
-        t.title.toLowerCase().includes(searchQuery.toLowerCase())
+    ? flattenTasks(allTasks).filter(
+        (t) => !isDividerTask(t) && t.title.toLowerCase().includes(searchQuery.toLowerCase())
       )
     : [];
 
@@ -1783,6 +1978,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             ) : (
               <h1
                 onClick={() => {
+                  if (isLockedCompletedView) return;
                   setRenameHeaderValue(activeListName);
                   setIsRenamingHeader(true);
                 }}
@@ -1913,12 +2109,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         <div className="my-auto py-6 space-y-1.5">
         {scopeTasks.length === 0 ? (
           <div className="min-h-[160px] flex items-center justify-center text-white/20 text-sm font-normal">
-            {isDrilledDown ? 'No subtasks yet' : 'No tasks yet'}
+            {isLockedCompletedView
+              ? 'No completed tasks yet'
+              : isDrilledDown
+              ? 'No subtasks yet'
+              : 'No tasks yet'}
           </div>
         ) : (
           scopeTasks.map((task, taskIndex) => {
-            const isRenaming = renamingTaskId === task.id;
-            const hasSubtasks = (task.subtasks || []).length > 0;
+            const isDivider = isDividerTask(task);
+            const isRenaming = !isDivider && renamingTaskId === task.id;
+            const hasSubtasks = !isDivider && (task.subtasks || []).length > 0;
             const isActionsOpen = activeActionTaskId === task.id;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === task.id;
@@ -1929,6 +2130,92 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               dragState.treeDropTarget.taskId === task.id
                 ? dragState.treeDropTarget.placement
                 : null;
+            const showAutoCompletedDivider =
+              isDrilledDown && shouldRenderAutoCompletedDivider(scopeTasks, taskIndex);
+
+            if (isDivider) {
+              return (
+                <div
+                  key={task.id}
+                  className={`flex flex-col relative mx-0.5 ${isBeingDragged ? 'opacity-30' : ''}`}
+                >
+                  {dropPlacement === 'before' && (
+                    <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
+                  )}
+                  <div
+                    data-task-row="true"
+                    data-task-drop-id={task.id}
+                    data-task-drop-divider="true"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      startLongPress(e, 'tree-task', 'tasks', taskIndex, {
+                        taskId: task.id,
+                        taskTitle: 'Divider',
+                      });
+                    }}
+                    onTouchStart={(e) => handleRowTouchStart(e, task.id)}
+                    onTouchMove={(e) => handleRowTouchMove(e, task.id)}
+                    onTouchEnd={(e) => handleRowTouchEnd(e, task.id)}
+                    onTouchCancel={() => {
+                      rowSwipeRef.current = null;
+                      setSwipingRow(null);
+                      setSlicingRow(null);
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (justDraggedRef.current || justSwipedRowRef.current) return;
+                      setActiveActionTaskId((prev) => (prev === task.id ? null : task.id));
+                    }}
+                    style={{
+                      transform:
+                        swipingRow?.taskId === task.id
+                          ? `translateX(${swipingRow.offsetX}px)`
+                          : undefined,
+                      transition:
+                        swipingRow?.taskId === task.id
+                          ? 'none'
+                          : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+                    }}
+                    className="flex items-center px-3 py-3 rounded-2xl"
+                  >
+                    <div className="flex-1 h-[1px] bg-white/30" />
+                  </div>
+                  {isActionsOpen && (
+                    <div className="flex items-center gap-1.5 px-3 pb-2 animate-app-in">
+                      {onMoveTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveActionTaskId(null);
+                            onMoveTask(task.id);
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                          <span>Move</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveActionTaskId(null);
+                          onDeleteTask(task.id);
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/60 active:text-white"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  )}
+                  {dropPlacement === 'after' && (
+                    <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
+                  )}
+                </div>
+              );
+            }
 
             return (
               <div
@@ -1937,6 +2224,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   isBeingDragged ? 'opacity-30' : ''
                 }`}
               >
+                {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
+                {showAutoCompletedDivider && (
+                  <div className="flex items-center px-3 py-2 pointer-events-none select-none">
+                    <div className="flex-1 h-[1px] bg-white/25" />
+                  </div>
+                )}
                 {dropPlacement === 'before' && (
                   <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
                 )}
@@ -1958,6 +2251,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   onTouchCancel={() => {
                     rowSwipeRef.current = null;
                     setSwipingRow(null);
+                    setSlicingRow(null);
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -2161,6 +2455,14 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   </div>
                 )}
 
+                {/* Live left-to-right slice divider preview below task */}
+                {slicingRow?.taskId === task.id && (
+                  <div
+                    className="h-[1.5px] bg-white/85 rounded-full mx-3 my-1 pointer-events-none origin-left"
+                    style={{ transform: `scaleX(${Math.max(0.12, slicingRow.progress)})` }}
+                  />
+                )}
+
                 {dropPlacement === 'after' && (
                   <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
                 )}
@@ -2280,7 +2582,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           <div className="w-9 h-1 rounded-full bg-white/20 group-active:bg-white/50 transition-colors" />
         </button>
 
-        {/* Auto-saving bottom input pill: Enter saves & stays focused for next item, tapping away auto-saves */}
+        {/* Auto-saving bottom input pill (hidden in locked Completed archive root view) */}
+        {!isLockedCompletedView && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -2326,6 +2629,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             </button>
           )}
         </form>
+        )}
       </div>
 
       {/* LEFT SWIPE DRAWER: Expandable Tree Lists + Fullscreen Toggle + Long-Press Reorder */}
@@ -2438,168 +2742,179 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             ) : (
               <>
                 {lists.map((list, listIndex) => {
+                  const isLocked = isCompletedList(list);
                   const isActive = list.id === activeListId && !isDrilledDown;
-                  const isRenaming = renamingListId === list.id;
-                  const isConfirming = confirmDeleteListId === list.id;
-                  const listRootTasks = allTasks.filter((t) => t.listId === list.id);
+                  const isRenaming = !isLocked && renamingListId === list.id;
+                  const isConfirming = !isLocked && confirmDeleteListId === list.id;
+                  const listRootTasks = allTasks.filter((t) => t.listId === list.id && !isDividerTask(t));
                   const hasChildItems = listRootTasks.length > 0;
                   const isListExpanded = drawerExpandedIds.has(list.id);
 
                   const isBeingDragged =
-                    dragState?.groupKey === 'lists' && dragState.fromIndex === listIndex;
-                  const shiftY = getDragShiftY('lists', listIndex);
+                    !isLocked && dragState?.groupKey === 'lists' && dragState.fromIndex === listIndex;
+                  const shiftY = isLocked ? 0 : getDragShiftY('lists', listIndex);
 
                   return (
-                    <div
-                      key={list.id}
-                      data-drag-group="lists"
-                      onPointerDown={(e) => {
-                        if (!isRenaming && !isConfirming) {
-                          startLongPress(e, 'list', 'lists', listIndex);
-                        }
-                      }}
-                      style={{
-                        transform: isBeingDragged
-                          ? `translateY(${dragState.currentY - dragState.startY}px)`
-                          : shiftY !== 0
-                          ? `translateY(${shiftY}px)`
-                          : undefined,
-                        transition: isBeingDragged
-                          ? 'none'
-                          : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
-                      }}
-                      className={`flex flex-col relative mx-0.5 ${
-                        isBeingDragged ? 'z-30 rounded-2xl border border-white/50 bg-black' : ''
-                      }`}
-                    >
+                    <React.Fragment key={list.id}>
+                      {isLocked && <div className="my-2 border-t border-white/10" />}
                       <div
-                        onClick={() => {
-                          if (justDraggedRef.current || isRenaming || isConfirming) return;
-                          onSelectList(list.id);
-                          setIsListsOpen(false);
-                          setIsListsFullscreen(false);
+                        data-drag-group={isLocked ? undefined : 'lists'}
+                        onPointerDown={(e) => {
+                          if (!isLocked && !isRenaming && !isConfirming) {
+                            startLongPress(e, 'list', 'lists', listIndex);
+                          }
                         }}
-                        className={`flex items-center justify-between px-2.5 py-2.5 rounded-2xl transition-colors ${
-                          isActive
-                            ? 'bg-white/[0.07] text-white'
-                            : 'text-white/60 active:text-white'
+                        style={{
+                          transform: isBeingDragged
+                            ? `translateY(${dragState.currentY - dragState.startY}px)`
+                            : shiftY !== 0
+                            ? `translateY(${shiftY}px)`
+                            : undefined,
+                          transition: isBeingDragged
+                            ? 'none'
+                            : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+                        }}
+                        className={`flex flex-col relative mx-0.5 ${
+                          isBeingDragged ? 'z-30 rounded-2xl border border-white/50 bg-black' : ''
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                          {hasChildItems ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleDrawerExpand(list.id);
-                              }}
-                              className="p-0.5 text-white/35 active:text-white shrink-0"
-                              aria-label="Expand list"
-                            >
-                              <ChevronRight
-                                className={`w-4 h-4 transition-transform duration-200 ${
-                                  isListExpanded ? 'rotate-90 text-white/80' : ''
-                                }`}
-                              />
-                            </button>
-                          ) : (
-                            <span className="w-5 shrink-0" />
-                          )}
-
-                          {isRenaming ? (
-                            <input
-                              type="text"
-                              autoFocus
-                              spellCheck={false}
-                              autoCorrect="off"
-                              autoCapitalize="off"
-                              value={renameListValue}
-                              onChange={(e) => setRenameListValue(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  if (renameListValue.trim()) {
-                                    onRenameList(list.id, renameListValue.trim());
-                                  }
-                                  setRenamingListId(null);
-                                } else if (e.key === 'Escape') {
-                                  setRenamingListId(null);
-                                }
-                              }}
-                              onBlur={() => {
-                                if (renameListValue.trim()) {
-                                  onRenameList(list.id, renameListValue.trim());
-                                }
-                                setRenamingListId(null);
-                              }}
-                              onClick={(e) => e.stopPropagation()}
-                              className="bg-transparent border-b border-white text-white text-sm focus:outline-none flex-1 mr-2"
-                            />
-                          ) : (
-                            <span className="text-[15px] font-normal truncate flex-1">
-                              {list.name}
-                            </span>
-                          )}
-                        </div>
-
-                        {!isRenaming && (
-                          <div className="flex items-center gap-1 shrink-0 ml-2">
-                            {isConfirming ? (
+                        <div
+                          onClick={() => {
+                            if (justDraggedRef.current || isRenaming || isConfirming) return;
+                            onSelectList(list.id);
+                            setIsListsOpen(false);
+                            setIsListsFullscreen(false);
+                          }}
+                          className={`flex items-center justify-between px-2.5 py-2.5 rounded-2xl transition-colors ${
+                            isActive
+                              ? 'bg-white/[0.07] text-white'
+                              : 'text-white/60 active:text-white'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                            {isLocked ? (
+                              <CheckCircle2 className="w-4 h-4 text-white/45 shrink-0 mr-0.5" strokeWidth={1.75} />
+                            ) : hasChildItems ? (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onDeleteList(list.id);
-                                  setConfirmDeleteListId(null);
+                                  toggleDrawerExpand(list.id);
                                 }}
-                                className="px-2 py-0.5 rounded-full border border-white/40 text-[11px] text-white"
+                                className="p-0.5 text-white/35 active:text-white shrink-0"
+                                aria-label="Expand list"
                               >
-                                Delete?
+                                <ChevronRight
+                                  className={`w-4 h-4 transition-transform duration-200 ${
+                                    isListExpanded ? 'rotate-90 text-white/80' : ''
+                                  }`}
+                                />
                               </button>
                             ) : (
-                              <>
+                              <span className="w-5 shrink-0" />
+                            )}
+
+                            {isRenaming ? (
+                              <input
+                                type="text"
+                                autoFocus
+                                spellCheck={false}
+                                autoCorrect="off"
+                                autoCapitalize="off"
+                                value={renameListValue}
+                                onChange={(e) => setRenameListValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    if (renameListValue.trim()) {
+                                      onRenameList(list.id, renameListValue.trim());
+                                    }
+                                    setRenamingListId(null);
+                                  } else if (e.key === 'Escape') {
+                                    setRenamingListId(null);
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (renameListValue.trim()) {
+                                    onRenameList(list.id, renameListValue.trim());
+                                  }
+                                  setRenamingListId(null);
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                                className="bg-transparent border-b border-white text-white text-sm focus:outline-none flex-1 mr-2"
+                              />
+                            ) : (
+                              <span className="text-[15px] font-normal truncate flex-1">
+                                {list.name}
+                              </span>
+                            )}
+                          </div>
+
+                          {!isRenaming && (
+                            <div className="flex items-center gap-1 shrink-0 ml-2">
+                              {isLocked ? (
+                                listRootTasks.length > 0 && (
+                                  <span className="text-xs text-white/35 px-1">
+                                    {listRootTasks.length}
+                                  </span>
+                                )
+                              ) : isConfirming ? (
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setRenamingListId(list.id);
-                                    setRenameListValue(list.name);
+                                    onDeleteList(list.id);
+                                    setConfirmDeleteListId(null);
                                   }}
-                                  className="p-1 text-white/25 active:text-white"
+                                  className="px-2 py-0.5 rounded-full border border-white/40 text-[11px] text-white"
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
+                                  Delete?
                                 </button>
-                                {lists.length > 1 && (
+                              ) : (
+                                <>
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setConfirmDeleteListId(list.id);
-                                      setTimeout(() => setConfirmDeleteListId(null), 3000);
+                                      setRenamingListId(list.id);
+                                      setRenameListValue(list.name);
                                     }}
                                     className="p-1 text-white/25 active:text-white"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Pencil className="w-3.5 h-3.5" />
                                   </button>
-                                )}
-                              </>
-                            )}
+                                  {lists.filter((l) => !isCompletedList(l)).length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmDeleteListId(list.id);
+                                        setTimeout(() => setConfirmDeleteListId(null), 3000);
+                                      }}
+                                      className="p-1 text-white/25 active:text-white"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Expandable nested sub-lists / tasks inside this List */}
+                        {!isLocked && hasChildItems && (
+                          <div
+                            className={`accordion-wrapper ${
+                              isListExpanded ? 'accordion-open pb-1' : 'accordion-closed'
+                            }`}
+                          >
+                            <div className="accordion-inner">
+                              {renderDrawerTaskNodes(list.id, listRootTasks, 1)}
+                            </div>
                           </div>
                         )}
                       </div>
-
-                      {/* Expandable nested sub-lists / tasks inside this List */}
-                      {hasChildItems && (
-                        <div
-                          className={`accordion-wrapper ${
-                            isListExpanded ? 'accordion-open pb-1' : 'accordion-closed'
-                          }`}
-                        >
-                          <div className="accordion-inner">
-                            {renderDrawerTaskNodes(list.id, listRootTasks, 1)}
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    </React.Fragment>
                   );
                 })}
 

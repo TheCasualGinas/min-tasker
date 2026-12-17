@@ -1,7 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, ListTree, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
-import { isDescendantOrSelf, DropPlacement } from '../utils/taskTree';
+import {
+  isDescendantOrSelf,
+  DropPlacement,
+  isDividerTask,
+  isCompletedList,
+  shouldRenderAutoCompletedDivider,
+} from '../utils/taskTree';
 
 // Minimalist L-shaped tree connector line (pure line, no arrow)
 export const LShapeIcon: React.FC<{ className?: string }> = ({
@@ -63,6 +69,7 @@ interface CenterTaskViewProps {
   onMoveTaskRelative?: (draggedId: string, targetId: string, placement: DropPlacement) => void;
   onPromoteTaskToScopeEnd?: (draggedId: string) => void;
   onShiftEnterFallback?: () => void;
+  onInsertDivider?: (targetTaskId?: string | null, placement?: 'before' | 'after' | 'end') => void;
   onCopyTask?: (taskId: string) => void;
   onMoveTask?: (taskId: string) => void;
   onOverflowChange?: (isOverflowing: boolean) => void;
@@ -95,6 +102,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onMoveTaskRelative,
   onPromoteTaskToScopeEnd,
   onShiftEnterFallback,
+  onInsertDivider,
   onCopyTask,
   onMoveTask,
   onOverflowChange,
@@ -113,6 +121,146 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   const dragCommittedRef = useRef(false);
 
   const taskStreamRef = useRef<HTMLDivElement>(null);
+
+  // Right-click horizontal slice gesture state (cut horizontally while holding right mouse button -> inserts Divider!)
+  interface SlicePreviewState {
+    x1: number;
+    x2: number;
+    y: number;
+    targetId: string | null;
+    placement: 'before' | 'after' | 'end';
+    snapY: number;
+    snapLeft: number;
+  }
+  const [slicePreview, setSlicePreview] = useState<SlicePreviewState | null>(null);
+  const slicePreviewRef = useRef<SlicePreviewState | null>(null);
+  slicePreviewRef.current = slicePreview;
+  const suppressNextContextMenuRef = useRef(false);
+
+  const isLockedCompletedView = Boolean(isCompletedList(activeListId) && drillDownTasks.length === 0);
+
+  const computeSliceSnapTarget = (sliceY: number): {
+    targetId: string | null;
+    placement: 'before' | 'after' | 'end';
+    snapY: number;
+    snapLeft: number;
+  } => {
+    const container = taskStreamRef.current;
+    if (!container) return { targetId: null, placement: 'end', snapY: sliceY, snapLeft: 16 };
+    const cRect = container.getBoundingClientRect();
+    const els = Array.from(container.querySelectorAll('[data-slice-id]')) as HTMLElement[];
+    if (els.length === 0) {
+      return { targetId: null, placement: 'end', snapY: sliceY, snapLeft: cRect.left + 20 };
+    }
+
+    type RowBox = { id: string; depth: number; top: number; bottom: number; mid: number; left: number };
+    const boxes: RowBox[] = els
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          id: el.getAttribute('data-slice-id') || '',
+          depth: Number(el.getAttribute('data-slice-depth') || '0'),
+          top: r.top,
+          bottom: r.bottom,
+          mid: r.top + r.height / 2,
+          left: r.left,
+        };
+      })
+      .filter((b) => b.id && b.bottom > cRect.top - 10 && b.top < cRect.bottom + 10);
+
+    if (boxes.length === 0) {
+      return { targetId: null, placement: 'end', snapY: sliceY, snapLeft: cRect.left + 20 };
+    }
+
+    let above: RowBox | null = null;
+    let below: RowBox | null = null;
+    for (const b of boxes) {
+      if (b.mid <= sliceY) {
+        above = b;
+      } else if (!below) {
+        below = b;
+      }
+    }
+
+    if (!above && below) {
+      return { targetId: below.id, placement: 'before', snapY: below.top - 2, snapLeft: below.left + 12 };
+    }
+    if (above && !below) {
+      return {
+        targetId: above.depth > 0 ? above.id : null,
+        placement: above.depth > 0 ? 'after' : 'end',
+        snapY: above.bottom + 2,
+        snapLeft: above.left + 12,
+      };
+    }
+    if (above && below) {
+      if (below.depth !== above.depth) {
+        return { targetId: below.id, placement: 'before', snapY: below.top - 2, snapLeft: below.left + 12 };
+      }
+      return {
+        targetId: above.id,
+        placement: 'after',
+        snapY: (above.bottom + below.top) / 2,
+        snapLeft: above.left + 12,
+      };
+    }
+    return { targetId: null, placement: 'end', snapY: sliceY, snapLeft: cRect.left + 20 };
+  };
+
+  const handleStreamRightMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 2 || isLockedCompletedView || !onInsertDivider) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let activated = false;
+
+    const handleMove = (mv: MouseEvent) => {
+      const dx = Math.abs(mv.clientX - startX);
+      const dy = Math.abs(mv.clientY - startY);
+      if (!activated && dx >= 26 && dx > dy * 1.35) {
+        activated = true;
+        suppressNextContextMenuRef.current = true;
+      }
+      if (activated) {
+        const midY = (startY + mv.clientY) / 2;
+        const snap = computeSliceSnapTarget(midY);
+        const next: SlicePreviewState = {
+          x1: startX,
+          x2: mv.clientX,
+          y: mv.clientY,
+          targetId: snap.targetId,
+          placement: snap.placement,
+          snapY: snap.snapY,
+          snapLeft: snap.snapLeft,
+        };
+        slicePreviewRef.current = next;
+        setSlicePreview(next);
+      }
+    };
+
+    const handleUp = (up: MouseEvent) => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+      const preview = slicePreviewRef.current;
+      slicePreviewRef.current = null;
+      setSlicePreview(null);
+
+      if (activated && preview && Math.abs(up.clientX - startX) >= 34) {
+        onInsertDivider(preview.targetId, preview.placement);
+        suppressNextContextMenuRef.current = true;
+        setTimeout(() => {
+          suppressNextContextMenuRef.current = false;
+        }, 160);
+      } else if (activated) {
+        suppressNextContextMenuRef.current = true;
+        setTimeout(() => {
+          suppressNextContextMenuRef.current = false;
+        }, 120);
+      }
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  };
 
   // Enable mouse wheel scrolling while dragging any task or subtask
   useEffect(() => {
@@ -149,7 +297,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     } catch {}
   };
 
-  const handleUniversalRowDragOver = (e: React.DragEvent<HTMLElement>, targetTaskId: string) => {
+  const handleUniversalRowDragOver = (
+    e: React.DragEvent<HTMLElement>,
+    targetTaskId: string,
+    targetIsDivider = false
+  ) => {
     const activeDragged = draggedTaskIdRef.current;
     if (!activeDragged) return;
     e.preventDefault();
@@ -167,11 +319,16 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     e.dataTransfer.dropEffect = 'move';
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
-    let placement: DropPlacement = 'inside';
-    if (ratio < 0.28) {
+    let placement: DropPlacement;
+    if (targetIsDivider) {
+      // Dividers cannot hold nested children; drop cleanly above or below
+      placement = ratio < 0.5 ? 'before' : 'after';
+    } else if (ratio < 0.28) {
       placement = 'before';
     } else if (ratio > 0.72) {
       placement = 'after';
+    } else {
+      placement = 'inside';
     }
 
     const prev = dropTargetRef.current;
@@ -266,6 +423,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
   // Focus a task in inline-rename mode with cursor at the end (used when Backspace pushes up)
   const startRenamingTaskAtEnd = (targetTask: Task) => {
+    if (isDividerTask(targetTask)) {
+      // Dividers have no text to edit — Backspace removes the divider cleanly
+      onDeleteTask(targetTask.id);
+      return;
+    }
     renamingTaskIdRef.current = targetTask.id;
     renameTaskValueRef.current = targetTask.title;
     setRenamingTaskId(targetTask.id);
@@ -320,6 +482,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   // Listen for direct typing from anywhere to jump into creating a task
   useEffect(() => {
     const handleTypeAddTask = (e: CustomEvent<{ char: string }>) => {
+      if (isCompletedList(activeListId) && !isDrilledDown) return;
       const ch = e.detail?.char || '';
       setIsCreatingTask(true);
       newTaskTitleRef.current = newTaskTitleRef.current + ch;
@@ -335,6 +498,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     };
 
     const handleStartAddTask = () => {
+      if (isCompletedList(activeListId) && !isDrilledDown) return;
       setIsCreatingTask(true);
       newTaskTitleRef.current = '';
       setNewTaskTitle('');
@@ -353,7 +517,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       window.removeEventListener('mintasker:type-add-task' as any, handleTypeAddTask);
       window.removeEventListener('mintasker:start-add-task' as any, handleStartAddTask);
     };
-  }, []);
+  }, [activeListId, isDrilledDown]);
 
   const handleNewTaskKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -592,6 +756,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   };
 
   const startRenameHeader = () => {
+    if (isLockedCompletedView) return;
     setIsRenamingHeader(true);
     if (isDrilledDown && currentDrilledTask) {
       setRenameHeaderValue(currentDrilledTask.title);
@@ -628,16 +793,100 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       >
         <div className="accordion-inner space-y-1.5">
         {subtasks.map((st, subIndex) => {
+          const isDivider = isDividerTask(st);
           const isDragging = draggedTaskId === st.id;
-          const isRenaming = renamingTaskId === st.id;
-          const hasChildren = (st.subtasks || []).length > 0;
+          const isRenaming = !isDivider && renamingTaskId === st.id;
+          const hasChildren = !isDivider && (st.subtasks || []).length > 0;
           const activeDropPlacement =
             dropTarget && 'taskId' in dropTarget && dropTarget.taskId === st.id
               ? dropTarget.placement
               : null;
+          const showAutoCompletedDivider = shouldRenderAutoCompletedDivider(subtasks, subIndex);
+
+          if (isDivider) {
+            return (
+              <div key={st.id} className="flex flex-col relative">
+                {activeDropPlacement === 'before' && (
+                  <div
+                    className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                    style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                  />
+                )}
+                <div
+                  data-slice-id={st.id}
+                  data-slice-depth={depth}
+                  draggable
+                  onDragStart={(e) => handleUniversalDragStart(e, st.id)}
+                  onDragOver={(e) => handleUniversalRowDragOver(e, st.id, true)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    commitUniversalDrop();
+                  }}
+                  onDragEnd={(e) => {
+                    e.stopPropagation();
+                    commitUniversalDrop();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTask(selectedTaskId === st.id ? null : st.id);
+                  }}
+                  style={{ paddingLeft: `${depth * 20 + 8}px` }}
+                  className={`group/div flex items-center gap-2.5 py-2 pr-2.5 rounded-full cursor-grab active:cursor-grabbing transition-opacity ${
+                    isDragging ? 'opacity-30' : ''
+                  }`}
+                >
+                  <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
+                  <div className="flex-1 h-[1px] bg-white/25 group-hover/div:bg-white/55 transition-colors" />
+                  <div className="opacity-0 group-hover/div:opacity-100 flex items-center gap-1 transition-opacity shrink-0">
+                    {onMoveTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onMoveTask(st.id);
+                        }}
+                        title="Move divider to..."
+                        className="p-0.5 text-white/40 hover:text-white transition rounded hover:bg-white/10"
+                      >
+                        <FolderInput className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <GripVertical className="w-3 h-3 text-white/40 cursor-grab shrink-0" />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteTask(st.id);
+                      }}
+                      title="Delete divider"
+                      className="p-0.5 text-white/40 hover:text-white transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                {activeDropPlacement === 'after' && (
+                  <div
+                    className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                    style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                  />
+                )}
+              </div>
+            );
+          }
 
           return (
             <div key={st.id} className="flex flex-col relative">
+              {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
+              {showAutoCompletedDivider && (
+                <div
+                  className="flex items-center gap-2.5 py-1.5 pr-3 pointer-events-none select-none"
+                  style={{ paddingLeft: `${depth * 20 + 8}px` }}
+                >
+                  <div className="flex-1 h-[1px] bg-white/20" />
+                </div>
+              )}
               {activeDropPlacement === 'before' && (
                 <div
                   className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
@@ -645,9 +894,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 />
               )}
               <div
+                data-slice-id={st.id}
+                data-slice-depth={depth}
                 draggable={!isRenaming}
                 onDragStart={(e) => handleUniversalDragStart(e, st.id)}
-                onDragOver={(e) => handleUniversalRowDragOver(e, st.id)}
+                onDragOver={(e) => handleUniversalRowDragOver(e, st.id, false)}
                 onDrop={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -732,6 +983,10 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   ) : (
                     <span
                       onContextMenu={(e) => {
+                        if (suppressNextContextMenuRef.current) {
+                          e.preventDefault();
+                          return;
+                        }
                         e.preventDefault();
                         e.stopPropagation();
                         renamingTaskIdRef.current = st.id;
@@ -896,6 +1151,12 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onSelectTask(null);
+        }
+      }}
+      onContextMenu={(e) => {
+        if (suppressNextContextMenuRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
         }
       }}
       className={`focus-card-area group/panel relative ${
@@ -1094,6 +1355,13 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       <div
         ref={taskStreamRef}
         key={`list-stream-${isDrilledDown ? currentDrilledTask?.id : activeListName}`}
+        onMouseDown={handleStreamRightMouseDown}
+        onContextMenu={(e) => {
+          if (suppressNextContextMenuRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
         onDragOver={(e) => {
           // Edge auto-scrolling + dropping onto blank area promotes dragged subtask to top level of current view
           if (!draggedTaskIdRef.current) return;
@@ -1137,26 +1405,107 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           !isCreatingTask && (
             <div
               onClick={() => {
+                if (isLockedCompletedView) return;
                 setIsCreatingTask(true);
+                newTaskTitleRef.current = '';
                 setNewTaskTitle('');
                 setTimeout(() => {
                   const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
                   if (input) input.focus({ preventScroll: true });
                 }, 30);
               }}
-              className="h-full min-h-[140px] flex items-center justify-center text-white/20 text-[clamp(15px,1.3vw,17px)] font-normal tracking-tight cursor-pointer"
+              className={`h-full min-h-[140px] flex items-center justify-center text-white/20 text-[clamp(15px,1.3vw,17px)] font-normal tracking-tight ${
+                isLockedCompletedView ? 'cursor-default' : 'cursor-pointer'
+              }`}
             >
-              {isDrilledDown ? 'No subtasks in this view' : 'No tasks in this list'}
+              {isLockedCompletedView
+                ? 'No completed tasks yet'
+                : isDrilledDown
+                ? 'No subtasks in this view'
+                : 'No tasks in this list'}
             </div>
           )
         ) : (
           tasks.map((task, taskIndex) => {
+            const isDivider = isDividerTask(task);
             const isDraggingTask = draggedTaskId === task.id;
-            const isRenamingThisTask = renamingTaskId === task.id;
+            const isRenamingThisTask = !isDivider && renamingTaskId === task.id;
             const activeDropPlacement =
               dropTarget && 'taskId' in dropTarget && dropTarget.taskId === task.id
                 ? dropTarget.placement
                 : null;
+            const showAutoCompletedDivider =
+              isDrilledDown && shouldRenderAutoCompletedDivider(tasks, taskIndex);
+
+            if (isDivider) {
+              return (
+                <div
+                  key={task.id}
+                  className={`task-item-row flex flex-col outline-none relative ${
+                    isDraggingTask ? 'opacity-30' : ''
+                  }`}
+                >
+                  {activeDropPlacement === 'before' && (
+                    <div className="h-[2px] bg-white/80 rounded-full mx-4 mb-1 pointer-events-none" />
+                  )}
+                  <div
+                    data-slice-id={task.id}
+                    data-slice-depth={0}
+                    draggable
+                    onDragStart={(e) => handleUniversalDragStart(e, task.id)}
+                    onDragOver={(e) => handleUniversalRowDragOver(e, task.id, true)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      commitUniversalDrop();
+                    }}
+                    onDragEnd={(e) => {
+                      e.stopPropagation();
+                      commitUniversalDrop();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectTask(selectedTaskId === task.id ? null : task.id);
+                    }}
+                    className={`group/div flex items-center gap-3 ${
+                      isCenterMode ? 'py-2.5 px-5 sm:px-6' : 'py-2 px-3'
+                    } rounded-full cursor-grab active:cursor-grabbing`}
+                  >
+                    <div className="flex-1 h-[1px] bg-white/30 group-hover/div:bg-white/60 transition-colors" />
+                    <div className="opacity-0 group-hover/div:opacity-100 flex items-center gap-1 transition-opacity shrink-0">
+                      {onMoveTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMoveTask(task.id);
+                          }}
+                          title="Move divider to..."
+                          className="p-1 text-white/40 hover:text-white transition rounded hover:bg-white/10"
+                        >
+                          <FolderInput className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
+                        </button>
+                      )}
+                      <GripVertical className="w-3.5 h-3.5 text-white/40 cursor-grab shrink-0" />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteTask(task.id);
+                        }}
+                        title="Delete divider"
+                        className="p-1 text-white/40 hover:text-white transition"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  {activeDropPlacement === 'after' && (
+                    <div className="h-[2px] bg-white/80 rounded-full mx-4 mt-1 pointer-events-none" />
+                  )}
+                </div>
+              );
+            }
 
             return (
               <div
@@ -1165,15 +1514,24 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   isDraggingTask ? 'opacity-30' : ''
                 }`}
               >
+                {/* Auto separator divider when viewing drilled-down subtasks */}
+                {showAutoCompletedDivider && (
+                  <div className="flex items-center px-5 sm:px-6 py-2 pointer-events-none select-none">
+                    <div className="flex-1 h-[1px] bg-white/25" />
+                  </div>
+                )}
+
                 {activeDropPlacement === 'before' && (
                   <div className="h-[2px] bg-white/80 rounded-full mx-4 mb-1 pointer-events-none" />
                 )}
 
                 {/* Main Task Row: Individual drag & drop target so hovering subtasks never clashes with parent */}
                 <div
+                  data-slice-id={task.id}
+                  data-slice-depth={0}
                   draggable={!isRenamingThisTask}
                   onDragStart={(e) => handleUniversalDragStart(e, task.id)}
-                  onDragOver={(e) => handleUniversalRowDragOver(e, task.id)}
+                  onDragOver={(e) => handleUniversalRowDragOver(e, task.id, false)}
                   onDrop={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1270,6 +1628,10 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     ) : (
                       <span
                         onContextMenu={(e) => {
+                          if (suppressNextContextMenuRef.current) {
+                            e.preventDefault();
+                            return;
+                          }
                           e.preventDefault();
                           e.stopPropagation();
                           renamingTaskIdRef.current = task.id;
@@ -1466,6 +1828,30 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
 
       </div>
+
+      {/* Live Right-Click Slice Preview Overlay (shows exact cut stroke + snapped divider gap) */}
+      {slicePreview && (
+        <div className="fixed inset-0 pointer-events-none z-50">
+          {/* Snapped destination divider line preview */}
+          <div
+            className="fixed h-[1px] bg-white/50"
+            style={{
+              top: `${slicePreview.snapY}px`,
+              left: `${slicePreview.snapLeft}px`,
+              width: `${Math.max(120, Math.abs(slicePreview.x2 - slicePreview.x1) + 80)}px`,
+            }}
+          />
+          {/* Crisp active slice stroke following cursor */}
+          <div
+            className="fixed h-[2px] bg-white rounded-full"
+            style={{
+              top: `${slicePreview.y}px`,
+              left: `${Math.min(slicePreview.x1, slicePreview.x2)}px`,
+              width: `${Math.max(24, Math.abs(slicePreview.x2 - slicePreview.x1))}px`,
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };

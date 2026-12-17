@@ -1,4 +1,104 @@
-import { Task } from '../types';
+import { Task, TaskList } from '../types';
+
+export const COMPLETED_LIST_ID = 'list-completed';
+export const COMPLETED_LIST_NAME = 'Completed';
+
+export function isCompletedList(listOrId: TaskList | string | null | undefined): boolean {
+  if (!listOrId) return false;
+  const id = typeof listOrId === 'string' ? listOrId : listOrId.id;
+  return id === COMPLETED_LIST_ID;
+}
+
+/**
+ * Ensures the locked system Completed archive list always exists, keeps its canonical name,
+ * and stays pinned at the very bottom of the lists array.
+ */
+export function ensureCompletedList(lists: TaskList[]): TaskList[] {
+  const existing = lists.find((l) => l.id === COMPLETED_LIST_ID);
+  const normalLists = lists.filter((l) => l.id !== COMPLETED_LIST_ID);
+  const completedList: TaskList = existing
+    ? { ...existing, id: COMPLETED_LIST_ID, name: COMPLETED_LIST_NAME }
+    : { id: COMPLETED_LIST_ID, name: COMPLETED_LIST_NAME, description: '' };
+  return [...normalLists, completedList];
+}
+
+export function isDividerTask(task: Task | null | undefined): boolean {
+  return Boolean(task && task.type === 'divider');
+}
+
+export function createDivider(listId: string): Task {
+  return {
+    id: `divider-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: '---',
+    completed: false,
+    listId,
+    notes: '',
+    subtasks: [],
+    createdAt: new Date().toISOString(),
+    type: 'divider',
+  };
+}
+
+export function formatTimestamp(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${d} ${hh}:${mm}`;
+}
+
+/**
+ * Inside a subtask list, keeps incomplete subtasks (and manual dividers) at the top
+ * and pushes completed subtasks to the bottom.
+ */
+export function sortSubtasksByCompletion(subtasks: Task[], movedTaskId?: string): Task[] {
+  const active: Task[] = [];
+  const done: Task[] = [];
+
+  for (const item of subtasks) {
+    if (!isDividerTask(item) && item.completed) {
+      done.push(item);
+    } else {
+      active.push(item);
+    }
+  }
+
+  // If a task was just marked completed, place it right at the top of the completed section
+  if (movedTaskId) {
+    const doneIdx = done.findIndex((t) => t.id === movedTaskId);
+    if (doneIdx > 0) {
+      const [item] = done.splice(doneIdx, 1);
+      done.unshift(item);
+    }
+  }
+
+  return [...active, ...done];
+}
+
+/**
+ * Returns true if an automatic separator divider should be rendered directly before `items[index]`
+ * (separating incomplete subtasks above from completed subtasks below, without duplicating a manual divider).
+ */
+export function shouldRenderAutoCompletedDivider(items: Task[], index: number): boolean {
+  if (index <= 0 || index >= items.length) return false;
+  const current = items[index];
+  if (isDividerTask(current) || !current.completed) return false;
+
+  // Check if any earlier item is already completed (we only draw the divider before the FIRST completed subtask)
+  for (let i = 0; i < index; i++) {
+    if (!isDividerTask(items[i]) && items[i].completed) return false;
+  }
+
+  // Require at least one incomplete non-divider task above
+  const hasIncompleteAbove = items.slice(0, index).some((t) => !isDividerTask(t) && !t.completed);
+  if (!hasIncompleteAbove) return false;
+
+  // Avoid doubling up if the user already has a manual divider immediately above
+  if (isDividerTask(items[index - 1])) return false;
+
+  return true;
+}
 
 /**
  * Recursively finds a task by ID at any depth in the tree.
@@ -299,9 +399,10 @@ export function insertTaskAfterInTree(
 }
 
 /**
- * Recursively sets `completed` on a task and every nested descendant subtask.
+ * Recursively sets `completed` on a task and every nested descendant subtask (dividers remain untouched).
  */
 export function setSubtreeCompleted(task: Task, completed: boolean): Task {
+  if (isDividerTask(task)) return task;
   return {
     ...task,
     completed,
@@ -327,6 +428,7 @@ export function moveTaskRelativeInTree(
   const dragged = findTaskById(tasks, draggedId);
   const target = findTaskById(tasks, targetId);
   if (!dragged || !target) return tasks;
+  if (placement === 'inside' && isDividerTask(target)) return tasks;
 
   const stripped = deleteTaskInTree(tasks, draggedId);
   const movedNode = updateSubtreeListId(dragged, target.listId);
@@ -347,6 +449,9 @@ export function moveTaskRelativeInTree(
  */
 export function formatTaskAsMarkdown(task: Task, depth = 0): string {
   const indent = '  '.repeat(depth);
+  if (isDividerTask(task)) {
+    return `${indent}---`;
+  }
   const lines: string[] = [`${indent}- ${task.title}`];
 
   if (task.notes && task.notes.trim().length > 0) {

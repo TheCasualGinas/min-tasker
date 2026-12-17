@@ -58,17 +58,27 @@ function atomicWriteIfChanged(filePath, content) {
 
 function normalizeTaskForSync(t, listId, index) {
   const id = t && t.id ? String(t.id) : `task-${listId}-${index}-${Math.random().toString(36).slice(2, 6)}`;
-  return {
+  const isDivider = t?.type === 'divider';
+  const normalized = {
     id,
-    title: typeof t?.title === 'string' ? t.title : '',
-    completed: Boolean(t?.completed),
+    title: isDivider ? '---' : typeof t?.title === 'string' ? t.title : '',
+    completed: isDivider ? false : Boolean(t?.completed),
     listId,
-    notes: typeof t?.notes === 'string' ? t.notes : '',
-    subtasks: Array.isArray(t?.subtasks)
+    notes: isDivider ? '' : typeof t?.notes === 'string' ? t.notes : '',
+    subtasks: isDivider
+      ? []
+      : Array.isArray(t?.subtasks)
       ? t.subtasks.filter(Boolean).map((st, idx) => normalizeTaskForSync(st, listId, idx))
       : [],
     createdAt: t?.createdAt || new Date().toISOString(),
   };
+  if (isDivider) normalized.type = 'divider';
+  if (typeof t?.originListId === 'string' && t.originListId) normalized.originListId = t.originListId;
+  if (typeof t?.originListName === 'string' && t.originListName) normalized.originListName = t.originListName;
+  if (Array.isArray(t?.originPath) && t.originPath.length > 0) {
+    normalized.originPath = t.originPath.map(String);
+  }
+  return normalized;
 }
 
 function migrateLegacyTasksJsonIfNeeded(currentDir) {

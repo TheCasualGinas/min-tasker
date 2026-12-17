@@ -362,25 +362,42 @@ public class MinTaskerNativePlugin extends Plugin {
             if (id.isEmpty()) {
                 id = "task-" + listId + "-" + index + "-" + System.currentTimeMillis();
             }
+            boolean isDivider = t != null && "divider".equals(t.optString("type", ""));
             out.put("id", id);
-            out.put("title", t != null ? t.optString("title", "") : "");
-            out.put("completed", t != null && t.optBoolean("completed", false));
+            out.put("title", isDivider ? "---" : (t != null ? t.optString("title", "") : ""));
+            out.put("completed", !isDivider && t != null && t.optBoolean("completed", false));
             out.put("listId", listId);
-            out.put("notes", t != null ? t.optString("notes", "") : "");
+            out.put("notes", isDivider ? "" : (t != null ? t.optString("notes", "") : ""));
 
-            JSONArray rawSubs = t != null ? t.optJSONArray("subtasks") : null;
             JSONArray normSubs = new JSONArray();
-            if (rawSubs != null) {
-                for (int i = 0; i < rawSubs.length(); i++) {
-                    JSONObject sub = rawSubs.optJSONObject(i);
-                    if (sub != null) {
-                        normSubs.put(normalizeTaskForSync(sub, listId, i));
+            if (!isDivider) {
+                JSONArray rawSubs = t != null ? t.optJSONArray("subtasks") : null;
+                if (rawSubs != null) {
+                    for (int i = 0; i < rawSubs.length(); i++) {
+                        JSONObject sub = rawSubs.optJSONObject(i);
+                        if (sub != null) {
+                            normSubs.put(normalizeTaskForSync(sub, listId, i));
+                        }
                     }
                 }
             }
             out.put("subtasks", normSubs);
             String createdAt = t != null ? t.optString("createdAt", "") : "";
             out.put("createdAt", createdAt.isEmpty() ? String.valueOf(System.currentTimeMillis()) : createdAt);
+
+            if (isDivider) {
+                out.put("type", "divider");
+            }
+            if (t != null) {
+                String originListId = t.optString("originListId", "");
+                if (!originListId.isEmpty()) out.put("originListId", originListId);
+                String originListName = t.optString("originListName", "");
+                if (!originListName.isEmpty()) out.put("originListName", originListName);
+                JSONArray originPath = t.optJSONArray("originPath");
+                if (originPath != null && originPath.length() > 0) {
+                    out.put("originPath", originPath);
+                }
+            }
         } catch (Exception ignored) {}
         return out;
     }
