@@ -23,6 +23,7 @@ import {
   FolderInput,
   ClipboardPaste,
   Download,
+  RefreshCw,
 } from 'lucide-react';
 import { Task, TaskList } from '../types';
 import { LShapeIcon, FullViewIcon } from './CenterTaskView';
@@ -69,6 +70,7 @@ interface MobileShellProps {
   onUpdateListDescription: (listId: string, description: string) => void;
   currentDataDir?: string;
   onChooseDataFolder: () => Promise<void> | void;
+  onRefreshData?: () => Promise<void> | void;
 }
 
 type NoteSheetMode = 'closed' | 'half' | 'full';
@@ -125,12 +127,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onUpdateListDescription,
   currentDataDir,
   onChooseDataFolder,
+  onRefreshData,
 }) => {
   // Drawers & Sheets
   const [isListsOpen, setIsListsOpen] = useState(false);
   const [isListsFullscreen, setIsListsFullscreen] = useState(false);
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>('closed');
-  const [appVersion, setAppVersion] = useState<string>('1.0.6');
+  const [appVersion, setAppVersion] = useState<string>('1.0.7');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -288,11 +291,29 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const reorderCallbacksRef = useRef({ onReorderLists, onReorderTasks, onReorderSubtasks });
   reorderCallbacksRef.current = { onReorderLists, onReorderTasks, onReorderSubtasks };
 
-  // Touch gesture refs for Left->Right swipe (Lists drawer) & Note sheet drag
-  const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  // Touch gesture refs for Left->Right swipe (Lists drawer), Up on blank (List Note), Pull-to-refresh, Row swipe & Note sheet drag
+  const swipeStartRef = useRef<{ x: number; y: number; time: number; startedOnBlank: boolean; atTop: boolean; atBottom: boolean } | null>(null);
   const drawerSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const sheetDragStartRef = useRef<{ y: number } | null>(null);
   const [sheetDragOffset, setSheetDragOffset] = useState(0);
+  const sheetDragOffsetRef = useRef(0);
+  sheetDragOffsetRef.current = sheetDragOffset;
+  const noteBodyScrollRef = useRef<HTMLDivElement>(null);
+  const noteBodySwipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
+
+  // Task/subtask right-to-left swipe to open action toolbar
+  const rowSwipeRef = useRef<{ taskId: string; x: number; y: number; locked: 'h' | 'v' | null } | null>(null);
+  const [swipingRow, setSwipingRow] = useState<{ taskId: string; offsetX: number } | null>(null);
+  const justSwipedRowRef = useRef(false);
+
+  // Pull-to-refresh state
+  const [pullDistance, setPullDistance] = useState(0);
+  const pullDistanceRef = useRef(0);
+  pullDistanceRef.current = pullDistance;
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const isRefreshingRef = useRef(false);
+  isRefreshingRef.current = isRefreshing;
+  const pullTriggeredHapticRef = useRef(false);
 
   const isDrilledDown = drillDownTasks.length > 0;
   const currentDrilledTask = isDrilledDown ? drillDownTasks[drillDownTasks.length - 1] : null;
@@ -675,28 +696,207 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
   };
 
-  // Main screen swipe: Left -> Right opens Lists drawer
-  const handleMainTouchStart = (e: React.TouchEvent) => {
+  const closeNoteSheet = () => {
+    setNoteSheetMode('closed');
+    setSheetDragOffset(0);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  };
+
+  // Pull-to-refresh: reload Syncthing folder files + check for app updates
+  const runPullToRefresh = async () => {
+    if (isRefreshingRef.current) return;
+    setIsRefreshing(true);
+    setPullDistance(52);
+    silentCheckRef.current = true;
+
+    const minDelay = new Promise<void>((res) => setTimeout(res, 600));
+    const reloadPromise = Promise.resolve(onRefreshData?.()).catch(() => {});
+    const updatePromise = window.electronAPI?.checkForUpdates
+      ? Promise.race([
+          window.electronAPI.checkForUpdates().catch(() => null),
+          new Promise<null>((res) => setTimeout(() => res(null), 4500)),
+        ])
+      : Promise.resolve(null);
+
+    try {
+      await Promise.all([minDelay, reloadPromise, updatePromise]);
+    } finally {
+      setIsRefreshing(false);
+      setPullDistance(0);
+    }
+  };
+
+  // Row swipe: Right -> Left opens task/subtask action toolbar; Left -> Right closes if already open
+  const handleRowTouchStart = (e: React.TouchEvent, taskId: string) => {
     if (e.touches.length !== 1 || dragStateRef.current) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('input, textarea')) return;
     const t = e.touches[0];
-    swipeStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+    rowSwipeRef.current = { taskId, x: t.clientX, y: t.clientY, locked: null };
+  };
+
+  const handleRowTouchMove = (e: React.TouchEvent, taskId: string) => {
+    const start = rowSwipeRef.current;
+    if (!start || start.taskId !== taskId || e.touches.length !== 1) return;
+    if (dragStateRef.current) {
+      rowSwipeRef.current = null;
+      setSwipingRow(null);
+      return;
+    }
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    if (!start.locked && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        start.locked = 'h';
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        pendingPressRef.current = null;
+      } else {
+        start.locked = 'v';
+      }
+    }
+
+    if (start.locked === 'h') {
+      const offsetX = Math.max(-44, Math.min(0, dx * 0.55));
+      setSwipingRow({ taskId, offsetX });
+    }
+  };
+
+  const handleRowTouchEnd = (e: React.TouchEvent, taskId: string) => {
+    const start = rowSwipeRef.current;
+    if (!start || start.taskId !== taskId || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    rowSwipeRef.current = null;
+    setSwipingRow(null);
+
+    if (dragStateRef.current) return;
+
+    if (dx < -34 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      e.stopPropagation();
+      setActiveActionTaskId(taskId);
+      if (navigator.vibrate) {
+        try {
+          navigator.vibrate(10);
+        } catch {}
+      }
+      justSwipedRowRef.current = true;
+      setTimeout(() => {
+        justSwipedRowRef.current = false;
+      }, 260);
+    } else if (dx > 34 && Math.abs(dx) > Math.abs(dy) * 1.2 && activeActionTaskId === taskId) {
+      e.stopPropagation();
+      setActiveActionTaskId(null);
+      justSwipedRowRef.current = true;
+      setTimeout(() => {
+        justSwipedRowRef.current = false;
+      }, 260);
+    }
+  };
+
+  // Main screen gestures:
+  // - Left -> Right opens Lists drawer
+  // - Swipe Up on blank area (or bottom) opens List's Note sheet
+  // - Pull Down from top triggers Pull-to-Refresh (reloads files & checks for updates)
+  const handleMainTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || dragStateRef.current || isListsOpen || noteSheetMode !== 'closed') return;
+    const t = e.touches[0];
+    const target = e.target as HTMLElement;
+    const container = taskStreamRef.current;
+    const atTop = !container || container.scrollTop <= 1;
+    const atBottom =
+      !container || container.scrollTop + container.clientHeight >= container.scrollHeight - 4;
+    const startedOnBlank =
+      !!target.closest('main') &&
+      !target.closest('[data-task-row="true"], button, input, textarea');
+
+    swipeStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      time: Date.now(),
+      startedOnBlank,
+      atTop,
+      atBottom,
+    };
+    pullTriggeredHapticRef.current = false;
+  };
+
+  const handleMainTouchMove = (e: React.TouchEvent) => {
+    const start = swipeStartRef.current;
+    if (!start || e.touches.length !== 1 || dragStateRef.current || isListsOpen || noteSheetMode !== 'closed') {
+      if (pullDistanceRef.current > 0 && !isRefreshingRef.current) setPullDistance(0);
+      return;
+    }
+    if (isRefreshingRef.current) return;
+
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const scrollTop = taskStreamRef.current?.scrollTop ?? 0;
+
+    if (start.atTop && scrollTop <= 1 && dy > 10 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+      pendingPressRef.current = null;
+
+      const damped = Math.min(82, (dy - 10) * 0.48);
+      setPullDistance(damped);
+      if (damped >= 50 && !pullTriggeredHapticRef.current) {
+        pullTriggeredHapticRef.current = true;
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(12);
+          } catch {}
+        }
+      }
+    } else if (pullDistanceRef.current > 0) {
+      setPullDistance(0);
+    }
   };
 
   const handleMainTouchEnd = (e: React.TouchEvent) => {
-    if (!swipeStartRef.current || e.changedTouches.length !== 1 || dragStateRef.current) {
-      swipeStartRef.current = null;
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    pullTriggeredHapticRef.current = false;
+
+    if (pullDistanceRef.current > 0) {
+      const releasedPull = pullDistanceRef.current;
+      if (releasedPull >= 50 && !isRefreshingRef.current) {
+        runPullToRefresh();
+      } else if (!isRefreshingRef.current) {
+        setPullDistance(0);
+      }
+      return;
+    }
+
+    if (!start || e.changedTouches.length !== 1 || dragStateRef.current || isListsOpen || noteSheetMode !== 'closed') {
       return;
     }
     const t = e.changedTouches[0];
-    const dx = t.clientX - swipeStartRef.current.x;
-    const dy = t.clientY - swipeStartRef.current.y;
-    const dt = Date.now() - swipeStartRef.current.time;
-    swipeStartRef.current = null;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const dt = Date.now() - start.time;
 
-    if (dx > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 650 && noteSheetMode === 'closed') {
+    // Left -> Right opens Lists drawer
+    if (dx > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 650) {
       commitDraftIfAny(false);
       commitInlineSubtaskIfAny('close');
       setIsListsOpen(true);
+      return;
+    }
+
+    // Swipe Up anywhere on blank area (or at bottom of list) opens the List's Note
+    if (dy < -45 && Math.abs(dy) > Math.abs(dx) * 1.25 && dt < 750 && (start.startedOnBlank || start.atBottom)) {
+      openNoteHalf(null);
     }
   };
 
@@ -720,7 +920,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
   };
 
-  // Note sheet drag handle: drag up -> full, drag down -> half or closed
+  // Note sheet drag handle: drag up -> full, drag down -> ALWAYS close (even from fullscreen!)
   const handleSheetDragStart = (e: React.TouchEvent) => {
     if (e.touches.length !== 1) return;
     sheetDragStartRef.current = { y: e.touches[0].clientY };
@@ -735,18 +935,63 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   const handleSheetDragEnd = () => {
     if (!sheetDragStartRef.current) return;
-    const dy = sheetDragOffset;
+    const dy = sheetDragOffsetRef.current;
     sheetDragStartRef.current = null;
     setSheetDragOffset(0);
 
     if (dy < -55) {
       setNoteSheetMode('full');
-    } else if (dy > 65) {
-      if (noteSheetMode === 'full') {
-        setNoteSheetMode('half');
-      } else {
-        setNoteSheetMode('closed');
+    } else if (dy > 50) {
+      closeNoteSheet();
+    }
+  };
+
+  // Note sheet body pull-down (when scrolled to top) also closes Note sheet smoothly, including in fullscreen
+  const handleNoteBodyTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    const scrollTop = noteBodyScrollRef.current?.scrollTop ?? 0;
+    if (scrollTop <= 1) {
+      noteBodySwipeRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        active: false,
+      };
+    } else {
+      noteBodySwipeRef.current = null;
+    }
+  };
+
+  const handleNoteBodyTouchMove = (e: React.TouchEvent) => {
+    const start = noteBodySwipeRef.current;
+    if (!start || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const scrollTop = noteBodyScrollRef.current?.scrollTop ?? 0;
+
+    if (!start.active) {
+      if (scrollTop <= 1 && dy > 12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        start.active = true;
+      } else if (Math.abs(dy) > 12 || Math.abs(dx) > 12) {
+        noteBodySwipeRef.current = null;
+        return;
       }
+    }
+
+    if (start.active) {
+      setSheetDragOffset(Math.max(0, dy));
+    }
+  };
+
+  const handleNoteBodyTouchEnd = () => {
+    const start = noteBodySwipeRef.current;
+    noteBodySwipeRef.current = null;
+    if (!start || !start.active) return;
+
+    const dy = sheetDragOffsetRef.current;
+    setSheetDragOffset(0);
+    if (dy > 55) {
+      closeNoteSheet();
     }
   };
 
@@ -986,16 +1231,36 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 }`}
               >
                 <div
+                  data-task-row="true"
+                  onTouchStart={(e) => handleRowTouchStart(e, st.id)}
+                  onTouchMove={(e) => handleRowTouchMove(e, st.id)}
+                  onTouchEnd={(e) => handleRowTouchEnd(e, st.id)}
+                  onTouchCancel={() => {
+                    rowSwipeRef.current = null;
+                    setSwipingRow(null);
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (justDraggedRef.current || isRenaming) return;
+                    if (justDraggedRef.current || justSwipedRowRef.current || isRenaming) return;
                     if (hasChildren) {
                       toggleExpand(st.id);
                     }
-                    setActiveActionTaskId((prev) => (prev === st.id ? null : prev));
+                    if (activeActionTaskId) {
+                      setActiveActionTaskId(null);
+                    }
                   }}
                   className="flex items-start justify-between py-1.5 pr-2 rounded-2xl active:bg-white/[0.04] transition-colors"
-                  style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
+                  style={{
+                    paddingLeft: `${Math.min(depth, 4) * 18 + 6}px`,
+                    transform:
+                      swipingRow?.taskId === st.id
+                        ? `translateX(${swipingRow.offsetX}px)`
+                        : undefined,
+                    transition:
+                      swipingRow?.taskId === st.id
+                        ? 'none'
+                        : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  }}
                 >
                   <div className="flex items-start gap-2.5 flex-1 min-w-0 pr-2">
                     <div className="h-6 flex items-center justify-center shrink-0">
@@ -1009,7 +1274,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           e.stopPropagation();
                           onToggleTaskComplete(st.id);
                         }}
-                        className={`w-5 h-5 rounded-full border border-white/45 flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
+                        className={`w-5 h-5 rounded-full border-[1.75px] border-white/50 flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
                           st.completed ? 'bg-white border-white text-black' : 'bg-transparent'
                         }`}
                       >
@@ -1194,7 +1459,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
             >
               <LShapeIcon className="w-3.5 h-3.5 text-white/45 shrink-0" />
-              <div className="w-4.5 h-4.5 rounded-full border border-white/35 shrink-0" />
+              <div className="w-[18px] h-[18px] rounded-full border-[1.75px] border-white/40 shrink-0" />
               <input
                 id={`mobile-inline-subtask-${parentTask.id}`}
                 type="text"
@@ -1294,7 +1559,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   return (
     <div
       onTouchStart={handleMainTouchStart}
+      onTouchMove={handleMainTouchMove}
       onTouchEnd={handleMainTouchEnd}
+      onTouchCancel={() => {
+        swipeStartRef.current = null;
+        pullTriggeredHapticRef.current = false;
+        if (!isRefreshingRef.current) setPullDistance(0);
+      }}
       className="w-full h-[100dvh] bg-black text-[#D4D4D4] flex flex-col overflow-hidden relative font-sans select-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
     >
       {/* Top Minimal Header */}
@@ -1458,15 +1729,65 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         )}
       </header>
 
-      {/* Main Task Tree Area (Long-press any task/subtask to drag & reorder!) */}
-      <main
-        ref={taskStreamRef}
-        onClick={() => {
-          setActiveActionTaskId(null);
-          if (selectedTaskId) onSelectTask(null);
-        }}
-        className="flex-1 overflow-y-auto px-3.5 py-3 space-y-1.5"
-      >
+      {/* Main Task Tree Area + Pull-to-Refresh Indicator */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* Pull-to-Refresh drop-down icon (reloads Syncthing files & checks for updates) */}
+        <div
+          className="pointer-events-none absolute top-0 left-0 right-0 flex justify-center z-20"
+          style={{
+            transform: `translateY(${
+              isRefreshing
+                ? 14
+                : pullDistance > 0
+                ? Math.min(26, pullDistance * 0.5 - 16)
+                : -44
+            }px)`,
+            opacity: isRefreshing ? 1 : pullDistance > 4 ? Math.min(1, pullDistance / 40) : 0,
+            transition:
+              pullDistance > 0 && !isRefreshing
+                ? 'none'
+                : 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease',
+          }}
+        >
+          <div
+            className={`w-8 h-8 rounded-full bg-black border flex items-center justify-center transition-colors ${
+              isRefreshing || pullDistance >= 50
+                ? 'border-white/55 text-white'
+                : 'border-white/25 text-white/50'
+            }`}
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+              strokeWidth={2}
+              style={
+                !isRefreshing
+                  ? { transform: `rotate(${Math.round(pullDistance * 3.6)}deg)` }
+                  : undefined
+              }
+            />
+          </div>
+        </div>
+
+        <main
+          ref={taskStreamRef}
+          onClick={() => {
+            setActiveActionTaskId(null);
+            if (selectedTaskId) onSelectTask(null);
+          }}
+          className="flex-1 overflow-y-auto px-3.5 pt-3 pb-24 space-y-1.5"
+          style={{
+            transform:
+              isRefreshing
+                ? 'translateY(42px)'
+                : pullDistance > 0
+                ? `translateY(${Math.min(48, pullDistance * 0.58)}px)`
+                : undefined,
+            transition:
+              pullDistance > 0 && !isRefreshing
+                ? 'none'
+                : 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1)',
+          }}
+        >
         {scopeTasks.length === 0 ? (
           <div className="h-full min-h-[200px] flex items-center justify-center text-white/20 text-sm font-normal">
             {isDrilledDown ? 'No subtasks yet' : 'No tasks yet'}
@@ -1504,13 +1825,33 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 }`}
               >
                 <div
+                  data-task-row="true"
+                  onTouchStart={(e) => handleRowTouchStart(e, task.id)}
+                  onTouchMove={(e) => handleRowTouchMove(e, task.id)}
+                  onTouchEnd={(e) => handleRowTouchEnd(e, task.id)}
+                  onTouchCancel={() => {
+                    rowSwipeRef.current = null;
+                    setSwipingRow(null);
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (justDraggedRef.current || isRenaming) return;
+                    if (justDraggedRef.current || justSwipedRowRef.current || isRenaming) return;
                     if (hasSubtasks) {
                       toggleExpand(task.id);
                     }
-                    setActiveActionTaskId((prev) => (prev === task.id ? null : prev));
+                    if (activeActionTaskId) {
+                      setActiveActionTaskId(null);
+                    }
+                  }}
+                  style={{
+                    transform:
+                      swipingRow?.taskId === task.id
+                        ? `translateX(${swipingRow.offsetX}px)`
+                        : undefined,
+                    transition:
+                      swipingRow?.taskId === task.id
+                        ? 'none'
+                        : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
                   className="flex items-start justify-between gap-3 py-2.5 px-2.5 rounded-2xl active:bg-white/[0.04] transition-colors"
                 >
@@ -1523,7 +1864,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           e.stopPropagation();
                           onToggleTaskComplete(task.id);
                         }}
-                        className={`w-6 h-6 rounded-full border border-white/50 flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
+                        className={`w-6 h-6 rounded-full border-2 border-white/55 flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
                           task.completed ? 'bg-white border-white text-black' : 'bg-transparent'
                         }`}
                       >
@@ -1694,7 +2035,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             );
           })
         )}
-      </main>
+        </main>
+      </div>
 
       {/* Bottom Auto-Save Task Input Bar + Subtle Note Peek Handle */}
       <div className="shrink-0 px-3.5 pt-1 pb-3 bg-black border-t border-white/10 flex flex-col gap-1.5 relative">
@@ -1764,7 +2106,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         {/* Subtle drag/tap peek handle to slide up Note sheet */}
         <button
           type="button"
-          onClick={() => openNoteHalf()}
+          onClick={() => openNoteHalf(null)}
           onTouchStart={(e) => {
             if (e.touches.length === 1) {
               sheetDragStartRef.current = { y: e.touches[0].clientY };
@@ -1775,7 +2117,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               const dy = e.changedTouches[0].clientY - sheetDragStartRef.current.y;
               sheetDragStartRef.current = null;
               if (dy < -25) {
-                openNoteHalf();
+                openNoteHalf(null);
               }
             }
           }}
@@ -2178,7 +2520,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         }`}
       >
         <div
-          onClick={() => setNoteSheetMode('closed')}
+          onClick={closeNoteSheet}
           className="absolute inset-0 bg-black/55"
         />
 
@@ -2253,7 +2595,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNoteSheetMode('closed')}
+                  onClick={closeNoteSheet}
                   aria-label="Close note"
                   className="p-1.5 text-white/45 active:text-white transition-colors"
                 >
@@ -2263,8 +2605,16 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             </div>
           </div>
 
-          {/* Live Markdown Editor Body — tapping anywhere focuses & opens mobile keyboard immediately */}
+          {/* Live Markdown Editor Body — tapping anywhere focuses keyboard; pulling down from top closes Note (even in fullscreen) */}
           <div
+            ref={noteBodyScrollRef}
+            onTouchStart={handleNoteBodyTouchStart}
+            onTouchMove={handleNoteBodyTouchMove}
+            onTouchEnd={handleNoteBodyTouchEnd}
+            onTouchCancel={() => {
+              noteBodySwipeRef.current = null;
+              setSheetDragOffset(0);
+            }}
             onClick={(e) => {
               const target = e.target as HTMLElement;
               if (!target.closest('button, textarea, [data-md-line="true"]')) {

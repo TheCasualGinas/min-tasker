@@ -60,7 +60,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.6');
+  const [version, setVersion] = useState<string>('1.0.7');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -619,6 +619,19 @@ export const App: React.FC = () => {
     const dir = selectedDir || (await window.electronAPI?.getDataDir?.()) || '';
     if (dir) {
       await loadSelectedVault(dir, true);
+    }
+  };
+
+  // Manual pull-to-refresh reload: re-reads current vault folder files cleanly without resetting view
+  const handleRefreshData = async () => {
+    if (!window.electronAPI?.loadLocalData) return;
+    try {
+      const diskData = await window.electronAPI.loadLocalData();
+      if (diskData && Array.isArray(diskData.lists) && diskData.lists.length > 0) {
+        applyDiskData(diskData, true);
+      }
+    } catch (err) {
+      console.error('Manual refresh error:', err);
     }
   };
 
@@ -1597,6 +1610,7 @@ export const App: React.FC = () => {
           onUpdateListDescription={handleUpdateListDescription}
           currentDataDir={currentDataDir}
           onChooseDataFolder={handleOpenExistingFolder}
+          onRefreshData={handleRefreshData}
         />
         {movingTask && (
           <MoveTaskModal
