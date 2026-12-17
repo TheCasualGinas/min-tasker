@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Check,
   Trash2,
@@ -129,7 +130,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [isListsOpen, setIsListsOpen] = useState(false);
   const [isListsFullscreen, setIsListsFullscreen] = useState(false);
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>('closed');
-  const [appVersion, setAppVersion] = useState<string>('1.0.5');
+  const [appVersion, setAppVersion] = useState<string>('1.0.6');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -250,6 +251,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   inlineSubtaskTextRef.current = inlineSubtaskText;
   const inlineSubtaskParentRef = useRef(inlineSubtaskParentId);
   inlineSubtaskParentRef.current = inlineSubtaskParentId;
+  const keepSubtaskFocusUntilRef = useRef<number>(0);
+  const keepDraftFocusUntilRef = useRef<number>(0);
 
   // Header rename state
   const [isRenamingHeader, setIsRenamingHeader] = useState(false);
@@ -327,17 +330,25 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   // Open inline subtask input directly under target task (triggered by ↳ / Shift+Enter)
   const openInlineSubtaskInput = (parentTaskId: string) => {
-    setExpandedTaskIds((prev) => new Set(prev).add(parentTaskId));
-    setInlineSubtaskParentId(parentTaskId);
-    setInlineSubtaskText('');
+    inlineSubtaskParentRef.current = parentTaskId;
     inlineSubtaskTextRef.current = '';
+    flushSync(() => {
+      setExpandedTaskIds((prev) => new Set(prev).add(parentTaskId));
+      setInlineSubtaskParentId(parentTaskId);
+      setInlineSubtaskText('');
+    });
+    const input = document.getElementById(`mobile-inline-subtask-${parentTaskId}`) as HTMLInputElement | null;
+    if (input) {
+      input.focus({ preventScroll: true });
+      scrollElementIntoView(input);
+    }
     setTimeout(() => {
-      const input = document.getElementById(`mobile-inline-subtask-${parentTaskId}`) as HTMLInputElement | null;
-      if (input) {
-        input.focus({ preventScroll: true });
-        scrollElementIntoView(input);
+      const el = document.getElementById(`mobile-inline-subtask-${parentTaskId}`) as HTMLInputElement | null;
+      if (el) {
+        if (document.activeElement !== el) el.focus({ preventScroll: true });
+        scrollElementIntoView(el);
       }
-    }, 60);
+    }, 80);
   };
 
   // Listen for `mintasker:add-subtask-to-selected` when chaining subtask creation
@@ -569,50 +580,91 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     return 0;
   };
 
-  // Auto-save bottom bar draft (main tasks)
-  const commitDraftIfAny = (openChildSubtask = false) => {
-    const trimmed = draftTextRef.current.trim();
+  // Auto-save bottom bar draft (main tasks / drilled subtasks)
+  const commitDraftIfAny = (openChildSubtask = false, keepFocus = false) => {
+    const inputEl = draftInputRef.current;
+    const rawValue = inputEl ? inputEl.value : draftTextRef.current;
+    const trimmed = rawValue.trim();
     if (!trimmed) return false;
+
     draftTextRef.current = '';
     setDraftText('');
+    if (inputEl) inputEl.value = '';
+
+    if (keepFocus && !openChildSubtask) {
+      keepDraftFocusUntilRef.current = Date.now() + 350;
+    }
+
     onAddTask(trimmed, openChildSubtask);
+
+    if (keepFocus && !openChildSubtask) {
+      requestAnimationFrame(() => {
+        const el = draftInputRef.current;
+        if (el) {
+          el.value = '';
+          el.focus({ preventScroll: true });
+        }
+      });
+    }
     return true;
   };
 
   // Auto-save inline subtask directly at target position
   const commitInlineSubtaskIfAny = (mode: 'close' | 'next-sibling' | 'child') => {
     const parentId = inlineSubtaskParentRef.current;
-    const trimmed = inlineSubtaskTextRef.current.trim();
     if (!parentId) return;
+
+    const inputEl = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLInputElement | null;
+    const rawValue = inputEl ? inputEl.value : inlineSubtaskTextRef.current;
+    const trimmed = rawValue.trim();
 
     inlineSubtaskTextRef.current = '';
     setInlineSubtaskText('');
+    if (inputEl) inputEl.value = '';
 
     if (trimmed) {
+      if (mode === 'next-sibling') {
+        // Protect against Android IME firing a transient blur right after Enter
+        keepSubtaskFocusUntilRef.current = Date.now() + 350;
+      }
+
       setExpandedTaskIds((prev) => new Set(prev).add(parentId));
       onAddSubtask(parentId, trimmed, mode === 'child');
 
       if (mode === 'next-sibling') {
-        setTimeout(() => {
-          const input = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLInputElement | null;
-          if (input) {
-            input.focus({ preventScroll: true });
-            scrollElementIntoView(input);
+        // Keep focus synchronously on the same input (which now sits right below the new subtask, ready for subtask 2)
+        if (inputEl) {
+          inputEl.focus({ preventScroll: true });
+        }
+        requestAnimationFrame(() => {
+          const el = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLInputElement | null;
+          if (el) {
+            el.value = '';
+            el.focus({ preventScroll: true });
+            scrollElementIntoView(el);
           }
-        }, 40);
+        });
+        setTimeout(() => {
+          const el = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLInputElement | null;
+          if (el) {
+            if (document.activeElement !== el) el.focus({ preventScroll: true });
+            scrollElementIntoView(el);
+          }
+        }, 60);
         return;
       }
     }
 
     if (mode !== 'child' || !trimmed) {
+      inlineSubtaskParentRef.current = null;
       setInlineSubtaskParentId(null);
     }
   };
 
   const handleDraftKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || e.keyCode === 13) {
       e.preventDefault();
-      commitDraftIfAny(e.shiftKey);
+      commitDraftIfAny(e.shiftKey, !e.shiftKey);
     } else if (e.key === 'Escape') {
       draftInputRef.current?.blur();
     } else if (e.key === 'Backspace' && draftTextRef.current === '' && !e.repeat) {
@@ -1129,9 +1181,14 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             );
           })}
 
-          {/* INLINE SUBTASK INPUT RIGHT AT TARGET POSITION (auto-saves on blur / tap away!) */}
+          {/* INLINE SUBTASK INPUT RIGHT AT TARGET POSITION (Enter -> next sibling subtask, blur -> auto-save!) */}
           {hasInlineInput && (
-            <div
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                commitInlineSubtaskIfAny('next-sibling');
+              }}
               onClick={(e) => e.stopPropagation()}
               className="flex items-center gap-2.5 py-1.5 pr-2 animate-app-in"
               style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
@@ -1141,6 +1198,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               <input
                 id={`mobile-inline-subtask-${parentTask.id}`}
                 type="text"
+                enterKeyHint="enter"
                 autoFocus
                 spellCheck={false}
                 autoCorrect="off"
@@ -1151,7 +1209,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   setInlineSubtaskText(e.target.value);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' || e.keyCode === 13) {
                     e.preventDefault();
                     e.stopPropagation();
                     commitInlineSubtaskIfAny(e.shiftKey ? 'child' : 'next-sibling');
@@ -1159,22 +1217,37 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     e.stopPropagation();
                     setInlineSubtaskText('');
                     inlineSubtaskTextRef.current = '';
+                    inlineSubtaskParentRef.current = null;
                     setInlineSubtaskParentId(null);
                   } else if (e.key === 'Backspace' && inlineSubtaskTextRef.current === '' && !e.repeat) {
                     e.preventDefault();
                     e.stopPropagation();
                     inlineSubtaskTextRef.current = '';
                     setInlineSubtaskText('');
+                    inlineSubtaskParentRef.current = null;
                     setInlineSubtaskParentId(null);
                     if (subtasks.length > 0) {
                       startRenamingTaskAtEnd(subtasks[subtasks.length - 1]);
                     }
                   }
                 }}
-                onBlur={() => commitInlineSubtaskIfAny('close')}
+                onBlur={() => {
+                  if (Date.now() < keepSubtaskFocusUntilRef.current) {
+                    const el = document.getElementById(`mobile-inline-subtask-${parentTask.id}`) as HTMLInputElement | null;
+                    if (el) {
+                      el.focus({ preventScroll: true });
+                      scrollElementIntoView(el);
+                    }
+                    return;
+                  }
+                  commitInlineSubtaskIfAny('close');
+                }}
                 placeholder="New subtask..."
                 className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[15px] leading-6 py-0.5 focus:outline-none tracking-[0.018em]"
               />
+              <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
+                Add
+              </button>
               {inlineSubtaskText.trim().length > 0 && (
                 <button
                   type="button"
@@ -1186,7 +1259,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   <CornerDownRight className="w-4 h-4" />
                 </button>
               )}
-            </div>
+            </form>
           )}
         </div>
       </div>
@@ -1712,11 +1785,18 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           <div className="w-9 h-1 rounded-full bg-white/20 group-active:bg-white/50 transition-colors" />
         </button>
 
-        {/* Auto-saving bottom input pill: typing & tapping anywhere else automatically saves as a new task */}
-        <div className="flex items-center gap-2 px-4 py-2.5 rounded-full border border-white/25 focus-within:border-white/55 bg-black transition-colors">
+        {/* Auto-saving bottom input pill: Enter saves & stays focused for next item, tapping away auto-saves */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            commitDraftIfAny(false, true);
+          }}
+          className="flex items-center gap-2 px-4 py-2.5 rounded-full border border-white/25 focus-within:border-white/55 bg-black transition-colors"
+        >
           <input
             ref={draftInputRef}
             type="text"
+            enterKeyHint="enter"
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -1726,22 +1806,31 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               setDraftText(e.target.value);
             }}
             onKeyDown={handleDraftKeyDown}
-            onBlur={() => commitDraftIfAny(false)}
+            onBlur={() => {
+              if (Date.now() < keepDraftFocusUntilRef.current) {
+                draftInputRef.current?.focus({ preventScroll: true });
+                return;
+              }
+              commitDraftIfAny(false, false);
+            }}
             placeholder={isDrilledDown ? 'Add new subtask' : 'Add new task'}
             className="flex-1 bg-transparent border-none text-white placeholder-white/35 text-[15px] font-normal focus:outline-none tracking-[0.018em] [word-spacing:0.12em]"
           />
+          <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
+            Add
+          </button>
           {draftText.trim().length > 0 && (
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => commitDraftIfAny(true)}
+              onClick={() => commitDraftIfAny(true, false)}
               title="Save and add subtask inline below"
               className="p-1 rounded-full text-white/50 active:text-white transition-colors shrink-0"
             >
               <CornerDownRight className="w-4 h-4" />
             </button>
           )}
-        </div>
+        </form>
       </div>
 
       {/* LEFT SWIPE DRAWER: Expandable Tree Lists + Fullscreen Toggle + Long-Press Reorder */}
