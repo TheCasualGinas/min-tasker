@@ -241,6 +241,35 @@ export function isDescendantOrSelf(tasks: Task[], ancestorId: string, candidateI
 }
 
 /**
+ * Inserts `newTask` immediately before `beforeTaskId` at the exact same nesting level.
+ */
+export function insertTaskBeforeInTree(
+  tasks: Task[],
+  beforeTaskId: string,
+  newTask: Task
+): { tasks: Task[]; inserted: boolean } {
+  const idx = tasks.findIndex((t) => t.id === beforeTaskId);
+  if (idx !== -1) {
+    const next = [...tasks];
+    next.splice(idx, 0, newTask);
+    return { tasks: next, inserted: true };
+  }
+
+  let inserted = false;
+  const next = tasks.map((t) => {
+    if (inserted || !t.subtasks || t.subtasks.length === 0) return t;
+    const res = insertTaskBeforeInTree(t.subtasks, beforeTaskId, newTask);
+    if (res.inserted) {
+      inserted = true;
+      return { ...t, subtasks: res.tasks };
+    }
+    return t;
+  });
+
+  return { tasks: next, inserted };
+}
+
+/**
  * Inserts `newTask` immediately after `afterTaskId` at the exact same nesting level.
  */
 export function insertTaskAfterInTree(
@@ -270,12 +299,55 @@ export function insertTaskAfterInTree(
 }
 
 /**
- * Formats a task (with notes and nested subtasks) as clean Markdown for the system clipboard.
+ * Recursively sets `completed` on a task and every nested descendant subtask.
+ */
+export function setSubtreeCompleted(task: Task, completed: boolean): Task {
+  return {
+    ...task,
+    completed,
+    subtasks: (task.subtasks || []).map((st) => setSubtreeCompleted(st, completed)),
+  };
+}
+
+export type DropPlacement = 'before' | 'after' | 'inside';
+
+/**
+ * Moves `draggedId` relative to `targetId` anywhere in the tree (supports promoting out of a level,
+ * nesting inside another task, moving between different parents, and reordering).
+ */
+export function moveTaskRelativeInTree(
+  tasks: Task[],
+  draggedId: string,
+  targetId: string,
+  placement: DropPlacement
+): Task[] {
+  if (!draggedId || !targetId || draggedId === targetId) return tasks;
+  if (isDescendantOrSelf(tasks, draggedId, targetId)) return tasks;
+
+  const dragged = findTaskById(tasks, draggedId);
+  const target = findTaskById(tasks, targetId);
+  if (!dragged || !target) return tasks;
+
+  const stripped = deleteTaskInTree(tasks, draggedId);
+  const movedNode = updateSubtreeListId(dragged, target.listId);
+
+  if (placement === 'inside') {
+    return addSubtaskInTree(stripped, targetId, movedNode);
+  }
+  if (placement === 'before') {
+    const res = insertTaskBeforeInTree(stripped, targetId, movedNode);
+    return res.inserted ? res.tasks : [...stripped, movedNode];
+  }
+  const res = insertTaskAfterInTree(stripped, targetId, movedNode);
+  return res.inserted ? res.tasks : [...stripped, movedNode];
+}
+
+/**
+ * Formats a task (with notes and nested subtasks) as clean indented bullet points for external paste.
  */
 export function formatTaskAsMarkdown(task: Task, depth = 0): string {
   const indent = '  '.repeat(depth);
-  const checkbox = task.completed ? '[x]' : '[ ]';
-  const lines: string[] = [`${indent}- ${checkbox} ${task.title}`];
+  const lines: string[] = [`${indent}- ${task.title}`];
 
   if (task.notes && task.notes.trim().length > 0) {
     const noteLines = task.notes.trim().split('\n');

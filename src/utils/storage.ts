@@ -23,6 +23,7 @@ declare global {
         callback: (payload: { status: string; version?: string; percent?: number; message?: string }) => void
       ) => () => void;
       onHardwareBack?: (callback: () => void) => () => void;
+      copyToClipboard?: (text: string) => Promise<void>;
       minimizeApp?: () => Promise<void>;
       getZoomFactor?: () => Promise<number>;
       adjustZoom?: (delta: number) => Promise<number>;

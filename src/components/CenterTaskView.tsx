@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, ListTree, Copy, FolderInput } from 'lucide-react';
+import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, ListTree, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
+import { isDescendantOrSelf, DropPlacement } from '../utils/taskTree';
 
 // Minimalist L-shaped tree connector line (pure line, no arrow)
 export const LShapeIcon: React.FC<{ className?: string }> = ({
@@ -59,6 +60,9 @@ interface CenterTaskViewProps {
   onRenameList?: (listId: string, newName: string) => void;
   onReorderTasks: (fromIndex: number, toIndex: number) => void;
   onReorderSubtasks: (parentTaskId: string, fromIndex: number, toIndex: number) => void;
+  onMoveTaskRelative?: (draggedId: string, targetId: string, placement: DropPlacement) => void;
+  onPromoteTaskToScopeEnd?: (draggedId: string) => void;
+  onShiftEnterFallback?: () => void;
   onCopyTask?: (taskId: string) => void;
   onMoveTask?: (taskId: string) => void;
   onOverflowChange?: (isOverflowing: boolean) => void;
@@ -88,6 +92,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onRenameList,
   onReorderTasks,
   onReorderSubtasks,
+  onMoveTaskRelative,
+  onPromoteTaskToScopeEnd,
+  onShiftEnterFallback,
   onCopyTask,
   onMoveTask,
   onOverflowChange,
@@ -96,17 +103,20 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   const [subtaskText, setSubtaskText] = useState('');
   const subtaskTextRef = useRef(subtaskText);
   subtaskTextRef.current = subtaskText;
-  const [draggedTaskIndex, setDraggedTaskIndex] = useState<number | null>(null);
-  const [dragOverTaskIndex, setDragOverTaskIndex] = useState<number | null>(null);
-  const [draggedSubtask, setDraggedSubtask] = useState<{ parentId: string; index: number } | null>(null);
-  const [dragOverSubtask, setDragOverSubtask] = useState<{ parentId: string; index: number } | null>(null);
+
+  // Unified cross-level drag & drop state (supports reordering, nesting into any task, and promoting out of a level)
+  type DropTargetState = { taskId: string; placement: DropPlacement } | { scopeEnd: true } | null;
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
+  const draggedTaskIdRef = useRef<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTargetState>(null);
+  const dropTargetRef = useRef<DropTargetState>(null);
+  const dragCommittedRef = useRef(false);
 
   const taskStreamRef = useRef<HTMLDivElement>(null);
 
-  // Enable mouse wheel scrolling while dragging a task or subtask
+  // Enable mouse wheel scrolling while dragging any task or subtask
   useEffect(() => {
-    const isDragging = draggedTaskIndex !== null || draggedSubtask !== null;
-    if (!isDragging) return;
+    if (!draggedTaskId) return;
 
     const handleWheelDuringDrag = (e: WheelEvent) => {
       const container = taskStreamRef.current;
@@ -117,36 +127,102 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
     window.addEventListener('wheel', handleWheelDuringDrag, { passive: true });
     return () => window.removeEventListener('wheel', handleWheelDuringDrag);
-  }, [draggedTaskIndex, draggedSubtask]);
+  }, [draggedTaskId]);
 
-  // Finish main task drag safely, whether onDrop or onDragEnd fired
-  const finishTaskDrag = (targetIndex?: number) => {
-    const from = draggedTaskIndex;
-    const to = targetIndex !== undefined ? targetIndex : dragOverTaskIndex;
-    if (from !== null && to !== null && from !== to) {
-      onReorderTasks(from, to);
-    }
-    setDraggedTaskIndex(null);
-    setDragOverTaskIndex(null);
+  const clearDragState = () => {
+    draggedTaskIdRef.current = null;
+    dropTargetRef.current = null;
+    setDraggedTaskId(null);
+    setDropTarget(null);
   };
 
-  // Finish subtask drag safely, whether onDrop or onDragEnd fired
-  const finishSubtaskDrag = (targetParentId?: string, targetIndex?: number) => {
-    const from = draggedSubtask;
-    const toParent = targetParentId !== undefined ? targetParentId : dragOverSubtask?.parentId;
-    const toIndex = targetIndex !== undefined ? targetIndex : dragOverSubtask?.index;
+  const handleUniversalDragStart = (e: React.DragEvent, taskId: string) => {
+    e.stopPropagation();
+    dragCommittedRef.current = false;
+    draggedTaskIdRef.current = taskId;
+    dropTargetRef.current = null;
+    setDraggedTaskId(taskId);
+    setDropTarget(null);
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData('text/plain', taskId);
+    } catch {}
+  };
+
+  const handleUniversalRowDragOver = (e: React.DragEvent<HTMLElement>, targetTaskId: string) => {
+    const activeDragged = draggedTaskIdRef.current;
+    if (!activeDragged) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (activeDragged === targetTaskId || isDescendantOrSelf(tasks, activeDragged, targetTaskId)) {
+      e.dataTransfer.dropEffect = 'none';
+      if (dropTargetRef.current !== null) {
+        dropTargetRef.current = null;
+        setDropTarget(null);
+      }
+      return;
+    }
+
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+    let placement: DropPlacement = 'inside';
+    if (ratio < 0.28) {
+      placement = 'before';
+    } else if (ratio > 0.72) {
+      placement = 'after';
+    }
+
+    const prev = dropTargetRef.current;
+    if (!prev || !('taskId' in prev) || prev.taskId !== targetTaskId || prev.placement !== placement) {
+      const next: DropTargetState = { taskId: targetTaskId, placement };
+      dropTargetRef.current = next;
+      setDropTarget(next);
+    }
+  };
+
+  const commitUniversalDrop = (explicitTarget?: DropTargetState) => {
+    if (dragCommittedRef.current) {
+      clearDragState();
+      return;
+    }
+    const activeDragged = draggedTaskIdRef.current;
+    const resolvedTarget = explicitTarget !== undefined ? explicitTarget : dropTargetRef.current;
+    dragCommittedRef.current = true;
+    clearDragState();
+
+    if (!activeDragged || !resolvedTarget) return;
+
+    if ('scopeEnd' in resolvedTarget) {
+      onPromoteTaskToScopeEnd?.(activeDragged);
+      return;
+    }
 
     if (
-      from &&
-      toParent &&
-      toIndex !== undefined &&
-      from.parentId === toParent &&
-      from.index !== toIndex
+      activeDragged !== resolvedTarget.taskId &&
+      !isDescendantOrSelf(tasks, activeDragged, resolvedTarget.taskId)
     ) {
-      onReorderSubtasks(from.parentId, from.index, toIndex);
+      if (resolvedTarget.placement === 'inside') {
+        setExpandedTaskIds((prev) => new Set(prev).add(resolvedTarget.taskId));
+      }
+      onMoveTaskRelative?.(activeDragged, resolvedTarget.taskId, resolvedTarget.placement);
     }
-    setDraggedSubtask(null);
-    setDragOverSubtask(null);
+  };
+
+  const openInlineSubtaskForParent = (parentId: string) => {
+    onSelectTask(parentId);
+    setExpandedTaskIds((prev) => new Set(prev).add(parentId));
+    setInlineSubtaskTaskId(parentId);
+    subtaskTextRef.current = '';
+    setSubtaskText('');
+    setTimeout(() => {
+      const input = document.getElementById(`inline-subtask-input-${parentId}`) as HTMLInputElement | null;
+      if (input) {
+        input.focus({ preventScroll: true });
+        scrollIntoViewIfOffscreen(input);
+      }
+    }, 40);
   };
 
   // Smoothly scroll down to an element only if it's currently offscreen within the container
@@ -287,10 +363,13 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       newTaskTitleRef.current = '';
       setNewTaskTitle('');
       if (e.shiftKey) {
-        // Shift + Enter: creates task and immediately opens child subtask input under it!
+        // Shift + Enter: if text typed, creates task and immediately opens child subtask input under it;
+        // if empty, jumps directly into adding a subtask on the most recently edited main task!
+        setIsCreatingTask(false);
         if (trimmed) {
-          setIsCreatingTask(false);
           onAddTask(trimmed, true);
+        } else {
+          onShiftEnterFallback?.();
         }
       } else {
         // Enter: creates task, and keeps input open right below for next task!
@@ -549,59 +628,34 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       >
         <div className="accordion-inner space-y-1.5">
         {subtasks.map((st, subIndex) => {
-          const isSelected = selectedTaskId === st.id;
-          const isDragging = draggedSubtask?.parentId === parentTask.id && draggedSubtask?.index === subIndex;
+          const isDragging = draggedTaskId === st.id;
           const isRenaming = renamingTaskId === st.id;
           const hasChildren = (st.subtasks || []).length > 0;
-
-          // Push animation: calculate vertical displacement when dragging sibling subtask
-          let subTranslateY = 0;
-          if (
-            draggedSubtask &&
-            dragOverSubtask &&
-            draggedSubtask.parentId === parentTask.id &&
-            dragOverSubtask.parentId === parentTask.id &&
-            draggedSubtask.index !== subIndex
-          ) {
-            if (draggedSubtask.index < dragOverSubtask.index) {
-              if (subIndex > draggedSubtask.index && subIndex <= dragOverSubtask.index) {
-                subTranslateY = -34;
-              }
-            } else if (draggedSubtask.index > dragOverSubtask.index) {
-              if (subIndex >= dragOverSubtask.index && subIndex < draggedSubtask.index) {
-                subTranslateY = 34;
-              }
-            }
-          }
+          const activeDropPlacement =
+            dropTarget && 'taskId' in dropTarget && dropTarget.taskId === st.id
+              ? dropTarget.placement
+              : null;
 
           return (
-            <div key={st.id} className="flex flex-col">
+            <div key={st.id} className="flex flex-col relative">
+              {activeDropPlacement === 'before' && (
+                <div
+                  className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                  style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                />
+              )}
               <div
                 draggable={!isRenaming}
-                onDragStart={(e) => {
-                  e.stopPropagation();
-                  setDraggedSubtask({ parentId: parentTask.id, index: subIndex });
-                  e.dataTransfer.effectAllowed = 'move';
-                  try {
-                    e.dataTransfer.setData('text/plain', `subtask-${parentTask.id}-${subIndex}`);
-                  } catch {}
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverSubtask?.parentId !== parentTask.id || dragOverSubtask?.index !== subIndex) {
-                    setDragOverSubtask({ parentId: parentTask.id, index: subIndex });
-                  }
-                }}
+                onDragStart={(e) => handleUniversalDragStart(e, st.id)}
+                onDragOver={(e) => handleUniversalRowDragOver(e, st.id)}
                 onDrop={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  finishSubtaskDrag(parentTask.id, subIndex);
+                  commitUniversalDrop();
                 }}
                 onDragEnd={(e) => {
                   e.stopPropagation();
-                  finishSubtaskDrag();
+                  commitUniversalDrop();
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -623,13 +677,15 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 }}
                 tabIndex={0}
                 onKeyDown={(e) => handleKeyDown(e, st.id)}
-                className={`group/st flex items-center justify-between py-1 px-2.5 rounded-full cursor-pointer outline-none hover:bg-white/[0.03] ${
-                  isDragging ? 'opacity-30 border border-dashed border-white/30' : ''
+                className={`group/st flex items-center justify-between py-1 px-2.5 rounded-full cursor-pointer outline-none transition-colors duration-150 ${
+                  isDragging
+                    ? 'opacity-30 border border-dashed border-white/30'
+                    : activeDropPlacement === 'inside'
+                    ? 'border border-white/60 bg-white/[0.06]'
+                    : 'hover:bg-white/[0.03]'
                 }`}
                 style={{
                   paddingLeft: `${depth * 20 + 8}px`,
-                  transform: subTranslateY !== 0 ? `translateY(${subTranslateY}px)` : undefined,
-                  transition: isDragging ? 'none' : 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease, background-color 150ms ease',
                 }}
               >
                 <div className="flex items-start gap-3 flex-1 min-w-0 pr-2">
@@ -773,6 +829,14 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 </div>
               </div>
 
+              {/* Drop indicator directly below subtask */}
+              {activeDropPlacement === 'after' && (
+                <div
+                  className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                  style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                />
+              )}
+
               {/* Recursive child subtasks if any */}
               {(hasChildren || inlineSubtaskTaskId === st.id) && renderSubtasks(st, depth + 1)}
             </div>
@@ -780,7 +844,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
         })}
 
         {/* Inline subtask input for this parent */}
-        {hasInlineInput && (
+        {hasInlineInput ? (
           <div
             className="pt-2 flex items-center gap-2.5"
             style={{ paddingLeft: `${depth * 20 + 8}px` }}
@@ -804,6 +868,23 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               className="flex-1 text-sm bg-transparent border-b border-white/35 text-white placeholder-white/30 focus:outline-none pb-0.5"
             />
           </div>
+        ) : (
+          isExpanded &&
+          subtasks.length > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openInlineSubtaskForParent(parentTask.id);
+              }}
+              style={{ paddingLeft: `${depth * 20 + 8}px` }}
+              className="w-full flex items-center gap-2.5 py-1 pr-2 text-left text-[13px] text-white/25 hover:text-white/65 transition-colors cursor-pointer"
+            >
+              <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Add new subtask</span>
+            </button>
+          )
         )}
         </div>
       </div>
@@ -1014,8 +1095,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
         ref={taskStreamRef}
         key={`list-stream-${isDrilledDown ? currentDrilledTask?.id : activeListName}`}
         onDragOver={(e) => {
-          // Edge auto-scrolling when dragging near top or bottom edges
-          if (draggedTaskIndex === null && draggedSubtask === null) return;
+          // Edge auto-scrolling + dropping onto blank area promotes dragged subtask to top level of current view
+          if (!draggedTaskIdRef.current) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
           const container = taskStreamRef.current;
@@ -1031,11 +1112,19 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             const intensity = (mouseY - (rect.bottom - edgeThreshold)) / edgeThreshold;
             container.scrollTop += Math.max(3, Math.round(intensity * 16));
           }
+
+          if (e.target === e.currentTarget) {
+            const prev = dropTargetRef.current;
+            if (!prev || !('scopeEnd' in prev)) {
+              const next: DropTargetState = { scopeEnd: true };
+              dropTargetRef.current = next;
+              setDropTarget(next);
+            }
+          }
         }}
         onDrop={(e) => {
           e.preventDefault();
-          finishTaskDrag();
-          finishSubtaskDrag();
+          commitUniversalDrop();
         }}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
@@ -1062,59 +1151,38 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           )
         ) : (
           tasks.map((task, taskIndex) => {
-            const isSelected = selectedTaskId === task.id;
-            const isDraggingTask = draggedTaskIndex === taskIndex;
+            const isDraggingTask = draggedTaskId === task.id;
             const isRenamingThisTask = renamingTaskId === task.id;
-
-            // Push animation: calculate vertical displacement when dragging main tasks
-            let taskTranslateY = 0;
-            if (draggedTaskIndex !== null && dragOverTaskIndex !== null && draggedTaskIndex !== taskIndex) {
-              if (draggedTaskIndex < dragOverTaskIndex) {
-                if (taskIndex > draggedTaskIndex && taskIndex <= dragOverTaskIndex) {
-                  taskTranslateY = -52;
-                }
-              } else if (draggedTaskIndex > dragOverTaskIndex) {
-                if (taskIndex >= dragOverTaskIndex && taskIndex < draggedTaskIndex) {
-                  taskTranslateY = 52;
-                }
-              }
-            }
+            const activeDropPlacement =
+              dropTarget && 'taskId' in dropTarget && dropTarget.taskId === task.id
+                ? dropTarget.placement
+                : null;
 
             return (
               <div
                 key={task.id}
-                draggable={!isRenamingThisTask}
-                onDragStart={(e) => {
-                  setDraggedTaskIndex(taskIndex);
-                  e.dataTransfer.effectAllowed = 'move';
-                  try {
-                    e.dataTransfer.setData('text/plain', `task-${taskIndex}`);
-                  } catch {}
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverTaskIndex !== taskIndex) {
-                    setDragOverTaskIndex(taskIndex);
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  finishTaskDrag(taskIndex);
-                }}
-                onDragEnd={() => {
-                  finishTaskDrag();
-                }}
-                className={`task-item-row flex flex-col cursor-grab active:cursor-grabbing outline-none py-1 ${
-                  isDraggingTask ? 'opacity-30 border-dashed border-white/40' : ''
+                className={`task-item-row flex flex-col outline-none py-1 relative ${
+                  isDraggingTask ? 'opacity-30' : ''
                 }`}
-                style={{
-                  transform: taskTranslateY !== 0 ? `translateY(${taskTranslateY}px)` : undefined,
-                  transition: isDraggingTask ? 'none' : 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
-                }}
               >
-                {/* Main Task Row: Scoped with group/main so subtasks never highlight parent */}
+                {activeDropPlacement === 'before' && (
+                  <div className="h-[2px] bg-white/80 rounded-full mx-4 mb-1 pointer-events-none" />
+                )}
+
+                {/* Main Task Row: Individual drag & drop target so hovering subtasks never clashes with parent */}
                 <div
+                  draggable={!isRenamingThisTask}
+                  onDragStart={(e) => handleUniversalDragStart(e, task.id)}
+                  onDragOver={(e) => handleUniversalRowDragOver(e, task.id)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    commitUniversalDrop();
+                  }}
+                  onDragEnd={(e) => {
+                    e.stopPropagation();
+                    commitUniversalDrop();
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleTaskClick(e, task.id);
@@ -1137,7 +1205,13 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   onKeyDown={(e) => handleKeyDown(e, task.id)}
                   className={`group/main flex items-start justify-between gap-3.5 ${
                     isCenterMode ? 'py-3 sm:py-3.5 px-5 sm:px-6' : 'py-2 px-3'
-                  } rounded-[28px] transition-all duration-200 outline-none cursor-pointer hover:bg-white/[0.03]`}
+                  } rounded-[28px] transition-all duration-200 outline-none cursor-grab active:cursor-grabbing ${
+                    isDraggingTask
+                      ? 'border border-dashed border-white/40'
+                      : activeDropPlacement === 'inside'
+                      ? 'border border-white/60 bg-white/[0.06]'
+                      : 'hover:bg-white/[0.03]'
+                  }`}
                 >
                   <div className="flex items-start gap-4 sm:gap-5 flex-1 min-w-0">
                     {/* Circular check box for task */}
@@ -1303,11 +1377,45 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   </div>
                 </div>
 
+                {/* Drop indicator directly below main task */}
+                {activeDropPlacement === 'after' && (
+                  <div className="h-[2px] bg-white/80 rounded-full mx-4 mt-1 pointer-events-none" />
+                )}
+
                 {/* Subtask Hierarchy with L-shape tree rendering */}
                 {renderSubtasks(task, 1)}
               </div>
             );
           })
+        )}
+
+        {/* Drop indicator when promoting a dragged subtask to the end of current level */}
+        {dropTarget && 'scopeEnd' in dropTarget && (
+          <div className="h-[2px] bg-white/80 rounded-full mx-4 my-1 pointer-events-none" />
+        )}
+
+        {/* Subtle Add new subtask button at bottom when viewing a drilled-down task */}
+        {isDrilledDown && !isCreatingTask && tasks.length > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsCreatingTask(true);
+              newTaskTitleRef.current = '';
+              setNewTaskTitle('');
+              setTimeout(() => {
+                const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+                if (input) {
+                  input.focus({ preventScroll: true });
+                  scrollIntoViewIfOffscreen(input);
+                }
+              }, 30);
+            }}
+            className="w-full flex items-center gap-2.5 px-5 sm:px-6 py-2 text-left text-sm text-white/25 hover:text-white/65 transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>Add new subtask</span>
+          </button>
         )}
 
         {/* Inline new task creation when typing or Ctrl+T */}

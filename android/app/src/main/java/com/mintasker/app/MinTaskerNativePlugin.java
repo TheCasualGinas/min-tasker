@@ -1,6 +1,8 @@
 package com.mintasker.app;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -1084,6 +1086,21 @@ public class MinTaskerNativePlugin extends Plugin {
         } catch (Exception e) {
             emitUpdateStatus("error", pendingUpdateVersion, null, e.getMessage());
         }
+    }
+
+    @PluginMethod
+    public void copyToClipboard(PluginCall call) {
+        String text = call.getString("text", "");
+        mainHandler.post(() -> {
+            try {
+                ClipboardManager cm =
+                    (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Min Tasker", text));
+                }
+            } catch (Exception ignored) {}
+            call.resolve();
+        });
     }
 
     @PluginMethod

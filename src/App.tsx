@@ -23,6 +23,9 @@ import {
   updateSubtreeListId,
   isDescendantOrSelf,
   insertTaskAfterInTree,
+  setSubtreeCompleted,
+  moveTaskRelativeInTree,
+  DropPlacement,
   formatTaskAsMarkdown,
 } from './utils/taskTree';
 
@@ -60,7 +63,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.7');
+  const [version, setVersion] = useState<string>('1.0.8');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -389,6 +392,46 @@ export const App: React.FC = () => {
   // Refs to avoid stale closures in global listeners
   const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
   selectedTaskIdRef.current = selectedTaskId;
+
+  // Track the most recently edited main task ("task to") in the current view for Shift+Enter when no task is selected
+  const lastEditedRootTaskIdRef = useRef<string | null>(null);
+
+  const getCurrentScopeTasksFromRef = (): Task[] => {
+    const curDrill = drillDownPathRef.current;
+    if (curDrill.length > 0) {
+      const parent = findTaskById(tasksRef.current, curDrill[curDrill.length - 1]);
+      return parent ? parent.subtasks || [] : [];
+    }
+    return tasksRef.current.filter((t) => t.listId === activeListIdRef.current);
+  };
+
+  const recordLastEditedTask = (taskId: string | null) => {
+    if (!taskId) return;
+    const path = findTaskPath(tasksRef.current, taskId);
+    const scopeDepth = drillDownPathRef.current.length;
+    if (path && path.length > scopeDepth) {
+      lastEditedRootTaskIdRef.current = path[scopeDepth].id;
+      return;
+    }
+    lastEditedRootTaskIdRef.current = taskId;
+  };
+
+  const resolveLastEditedScopeTaskId = (): string | null => {
+    const scope = getCurrentScopeTasksFromRef();
+    if (scope.length === 0) return null;
+    const recorded = lastEditedRootTaskIdRef.current;
+    if (recorded && scope.some((t) => t.id === recorded)) {
+      return recorded;
+    }
+    return scope[scope.length - 1].id;
+  };
+
+  const handleSelectTask = (taskId: string | null) => {
+    if (taskId) {
+      recordLastEditedTask(taskId);
+    }
+    setSelectedTaskId(taskId);
+  };
 
   const isFocusModeRef = useRef(isFocusMode);
   isFocusModeRef.current = isFocusMode;
@@ -757,13 +800,15 @@ export const App: React.FC = () => {
           }
         }
 
-        // Shift + Enter: When a task is selected, open inline subtask creation for it
+        // Shift + Enter: If a task is selected, add subtask to it.
+        // If no task is selected, automatically add subtask to the most recently edited main task ("task to").
         if (e.shiftKey && e.key === 'Enter') {
-          if (selectedTaskIdRef.current) {
+          const targetId = selectedTaskIdRef.current || resolveLastEditedScopeTaskId();
+          if (targetId) {
             e.preventDefault();
             window.dispatchEvent(
               new CustomEvent('mintasker:add-subtask-to-selected', {
-                detail: { taskId: selectedTaskIdRef.current },
+                detail: { taskId: targetId },
               })
             );
             return;
@@ -1059,9 +1104,10 @@ export const App: React.FC = () => {
   const lastNoteSnapshotRef = useRef<number>(0);
 
   const handleToggleTaskComplete = (taskId: string) => {
+    recordLastEditedTask(taskId);
     takeSnapshot();
     setTasks((prev) =>
-      updateTaskInTree(prev, taskId, (t) => ({ ...t, completed: !t.completed }))
+      updateTaskInTree(prev, taskId, (t) => setSubtreeCompleted(t, !t.completed))
     );
   };
 
@@ -1070,6 +1116,7 @@ export const App: React.FC = () => {
     takeSnapshot();
     if (currentParentTask) {
       const newSubtask = createEmptyTask(title, activeListId);
+      lastEditedRootTaskIdRef.current = newSubtask.id;
       setTasks((prev) => addSubtaskInTree(prev, currentParentTask.id, newSubtask));
       if (addSubtaskImmediately) {
         setSelectedTaskId(newSubtask.id);
@@ -1093,6 +1140,7 @@ export const App: React.FC = () => {
     }
 
     const newTask = createEmptyTask(title, targetListId);
+    lastEditedRootTaskIdRef.current = newTask.id;
     setTasks((prev) => [...prev, newTask]);
 
     if (addSubtaskImmediately) {
@@ -1112,6 +1160,7 @@ export const App: React.FC = () => {
     title: string,
     openChildImmediately = false
   ) => {
+    recordLastEditedTask(parentTaskId);
     takeSnapshot();
     const newSubtask = createEmptyTask(title, activeListId);
     setTasks((prev) => addSubtaskInTree(prev, parentTaskId, newSubtask));
@@ -1129,6 +1178,7 @@ export const App: React.FC = () => {
   };
 
   const handleRenameTask = (taskId: string, newTitle: string) => {
+    recordLastEditedTask(taskId);
     takeSnapshot();
     setTasks((prev) =>
       updateTaskInTree(prev, taskId, (t) => ({ ...t, title: newTitle }))
@@ -1142,6 +1192,7 @@ export const App: React.FC = () => {
       lastNoteSnapshotRef.current = now;
     }
     if (selectedTaskId) {
+      recordLastEditedTask(selectedTaskId);
       setTasks((prev) =>
         updateTaskInTree(prev, selectedTaskId, (t) => ({ ...t, notes }))
       );
@@ -1188,19 +1239,89 @@ export const App: React.FC = () => {
     handleDeleteTask(currentId, nextSelectedId);
   };
 
-  // Copy task (stores deep task tree in app clipboard AND copies clean Markdown to OS clipboard)
+  // Helper to copy plain text to OS clipboard reliably across Electron, Android APK, and browsers
+  const writeSystemClipboard = (text: string) => {
+    if (window.electronAPI?.copyToClipboard) {
+      window.electronAPI.copyToClipboard(text).catch(() => {});
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {
+        fallbackCopyText(text);
+      });
+    } else {
+      fallbackCopyText(text);
+    }
+  };
+
+  const fallbackCopyText = (text: string) => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {}
+  };
+
+  // Copy task (stores deep task tree with all subtasks & notes in app clipboard AND copies indented bullet points to OS clipboard)
   const handleCopyTask = (taskId: string) => {
     const task = findTaskById(tasksRef.current, taskId);
     if (!task) return;
     const snapshot: Task = JSON.parse(JSON.stringify(task));
     setCopiedTask(snapshot);
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(formatTaskAsMarkdown(snapshot)).catch(() => {});
-    }
+    writeSystemClipboard(formatTaskAsMarkdown(snapshot));
 
     const short = formatShortTitle(snapshot.title);
     showActionToast(isMobileRef.current ? `Copied "${short}"` : `Copied "${short}" · Ctrl+V to paste`);
+  };
+
+  // Cross-level drag & drop: move any task/subtask before, after, or inside any other task/subtask
+  const handleMoveTaskRelative = (
+    draggedId: string,
+    targetId: string,
+    placement: DropPlacement
+  ) => {
+    if (!draggedId || !targetId || draggedId === targetId) return;
+    if (isDescendantOrSelf(tasksRef.current, draggedId, targetId)) return;
+    takeSnapshot();
+    setTasks((prev) => moveTaskRelativeInTree(prev, draggedId, targetId, placement));
+    recordLastEditedTask(placement === 'inside' ? targetId : draggedId);
+  };
+
+  // Dragging a subtask onto blank bottom area promotes it out to the root level of the current view
+  const handlePromoteTaskToScopeEnd = (draggedId: string) => {
+    const dragged = findTaskById(tasksRef.current, draggedId);
+    if (!dragged) return;
+    const curDrill = drillDownPathRef.current;
+    const targetParentId = curDrill.length > 0 ? curDrill[curDrill.length - 1] : null;
+    if (targetParentId && isDescendantOrSelf(tasksRef.current, draggedId, targetParentId)) return;
+
+    takeSnapshot();
+    const targetListId = activeListIdRef.current || dragged.listId;
+    const movedNode = updateSubtreeListId(dragged, targetListId);
+    setTasks((prev) => {
+      const stripped = deleteTaskInTree(prev, draggedId);
+      if (targetParentId) {
+        return addSubtaskInTree(stripped, targetParentId, movedNode);
+      }
+      return [...stripped, movedNode];
+    });
+    lastEditedRootTaskIdRef.current = draggedId;
+  };
+
+  const handleShiftEnterFallback = () => {
+    const targetId = resolveLastEditedScopeTaskId();
+    if (targetId) {
+      window.dispatchEvent(
+        new CustomEvent('mintasker:add-subtask-to-selected', {
+          detail: { taskId: targetId },
+        })
+      );
+    }
   };
 
   // Paste previously copied task into current scope (or immediately below selected task)
@@ -1495,7 +1616,7 @@ export const App: React.FC = () => {
           isRightOpen={isRightOpen}
           sidePosition={sidePosition}
           onSwapToCenter={onSwap}
-          onSelectTask={setSelectedTaskId}
+          onSelectTask={handleSelectTask}
           onDrillDown={handleDrillDown}
           onNavigateBack={handleNavigateBack}
           onNavigateToCrumb={handleNavigateToCrumb}
@@ -1507,6 +1628,9 @@ export const App: React.FC = () => {
           onRenameList={handleRenameList}
           onReorderTasks={handleReorderTasks}
           onReorderSubtasks={handleReorderSubtasks}
+          onMoveTaskRelative={handleMoveTaskRelative}
+          onPromoteTaskToScopeEnd={handlePromoteTaskToScopeEnd}
+          onShiftEnterFallback={handleShiftEnterFallback}
           onCopyTask={handleCopyTask}
           onMoveTask={(taskId) => setMovingTaskId(taskId)}
         />
@@ -1590,7 +1714,7 @@ export const App: React.FC = () => {
           onRenameList={handleRenameList}
           onReorderLists={handleReorderLists}
           onSelectListAndDrillDown={handleSelectListAndDrillDown}
-          onSelectTask={setSelectedTaskId}
+          onSelectTask={handleSelectTask}
           onClearSelectedTask={() => setSelectedTaskId(null)}
           onDrillDown={handleDrillDown}
           onNavigateBack={handleNavigateBack}
@@ -1602,6 +1726,8 @@ export const App: React.FC = () => {
           onRenameTask={handleRenameTask}
           onReorderTasks={handleReorderTasks}
           onReorderSubtasks={handleReorderSubtasks}
+          onMoveTaskRelative={handleMoveTaskRelative}
+          onPromoteTaskToScopeEnd={handlePromoteTaskToScopeEnd}
           onCopyTask={handleCopyTask}
           onPasteTask={handlePasteTask}
           onClearCopiedTask={() => setCopiedTask(null)}

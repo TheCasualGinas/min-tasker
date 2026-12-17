@@ -28,7 +28,7 @@ import {
 import { Task, TaskList } from '../types';
 import { LShapeIcon, FullViewIcon } from './CenterTaskView';
 import { ObsidianEditor, ObsidianEditorHandle } from './ObsidianEditor';
-import { flattenTasks } from '../utils/taskTree';
+import { flattenTasks, isDescendantOrSelf, DropPlacement } from '../utils/taskTree';
 
 interface MobileShellProps {
   lists: TaskList[];
@@ -62,6 +62,8 @@ interface MobileShellProps {
   onRenameTask: (taskId: string, newTitle: string) => void;
   onReorderTasks: (fromIndex: number, toIndex: number) => void;
   onReorderSubtasks: (parentTaskId: string, fromIndex: number, toIndex: number) => void;
+  onMoveTaskRelative?: (draggedId: string, targetId: string, placement: DropPlacement) => void;
+  onPromoteTaskToScopeEnd?: (draggedId: string) => void;
   onCopyTask?: (taskId: string) => void;
   onPasteTask?: () => void;
   onClearCopiedTask?: () => void;
@@ -75,16 +77,21 @@ interface MobileShellProps {
 
 type NoteSheetMode = 'closed' | 'half' | 'full';
 
+type TreeDropTarget = { taskId: string; placement: DropPlacement } | { scopeEnd: true } | null;
+
 interface TouchDragState {
-  kind: 'list' | 'task' | 'subtask';
+  kind: 'list' | 'tree-task';
   groupKey: string;
   parentId?: string;
+  taskId?: string;
+  taskTitle?: string;
   fromIndex: number;
   overIndex: number;
   startY: number;
   currentY: number;
   itemHeight: number;
   siblingMidpoints: number[];
+  treeDropTarget?: TreeDropTarget;
 }
 
 export const MobileShell: React.FC<MobileShellProps> = ({
@@ -119,6 +126,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onRenameTask,
   onReorderTasks,
   onReorderSubtasks,
+  onMoveTaskRelative,
+  onPromoteTaskToScopeEnd,
   onCopyTask,
   onPasteTask,
   onClearCopiedTask,
@@ -133,7 +142,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [isListsOpen, setIsListsOpen] = useState(false);
   const [isListsFullscreen, setIsListsFullscreen] = useState(false);
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>('closed');
-  const [appVersion, setAppVersion] = useState<string>('1.0.7');
+  const [appVersion, setAppVersion] = useState<string>('1.0.8');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -287,9 +296,23 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const pendingPressRef = useRef<{ startX: number; startY: number } | null>(null);
   const justDraggedRef = useRef(false);
 
-  // Latest reorder callbacks in refs for global pointer listeners
-  const reorderCallbacksRef = useRef({ onReorderLists, onReorderTasks, onReorderSubtasks });
-  reorderCallbacksRef.current = { onReorderLists, onReorderTasks, onReorderSubtasks };
+  // Latest reorder/move callbacks & scopeTasks in refs for global pointer listeners
+  const reorderCallbacksRef = useRef({
+    onReorderLists,
+    onReorderTasks,
+    onReorderSubtasks,
+    onMoveTaskRelative,
+    onPromoteTaskToScopeEnd,
+    scopeTasks,
+  });
+  reorderCallbacksRef.current = {
+    onReorderLists,
+    onReorderTasks,
+    onReorderSubtasks,
+    onMoveTaskRelative,
+    onPromoteTaskToScopeEnd,
+    scopeTasks,
+  };
 
   // Touch gesture refs for Left->Right swipe (Lists drawer), Up on blank (List Note), Pull-to-refresh, Row swipe & Note sheet drag
   const swipeStartRef = useRef<{ x: number; y: number; time: number; startedOnBlank: boolean; atTop: boolean; atBottom: boolean } | null>(null);
@@ -464,7 +487,58 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         }
       }
 
-      // Compute overIndex by comparing pointer Y against live sibling midpoints
+      if (activeDrag.kind === 'tree-task' && activeDrag.taskId) {
+        const draggedId = activeDrag.taskId;
+        const currentScope = reorderCallbacksRef.current.scopeTasks;
+        const rowEls = Array.from(
+          document.querySelectorAll('[data-task-drop-id]')
+        ) as HTMLElement[];
+
+        let nextTarget: TreeDropTarget = null;
+        let firstValidId: string | null = null;
+        let firstValidTop = Infinity;
+        let lastValidBottom = -Infinity;
+
+        for (const el of rowEls) {
+          const targetId = el.getAttribute('data-task-drop-id');
+          if (!targetId || targetId === draggedId) continue;
+          if (isDescendantOrSelf(currentScope, draggedId, targetId)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.height <= 0) continue;
+
+          if (r.top < firstValidTop) {
+            firstValidTop = r.top;
+            firstValidId = targetId;
+          }
+          if (r.bottom > lastValidBottom) {
+            lastValidBottom = r.bottom;
+          }
+
+          if (currentY >= r.top - 6 && currentY <= r.bottom + 6) {
+            const ratio = Math.max(0, Math.min(1, (currentY - r.top) / r.height));
+            let placement: DropPlacement = 'inside';
+            if (ratio < 0.28) placement = 'before';
+            else if (ratio > 0.72) placement = 'after';
+            nextTarget = { taskId: targetId, placement };
+            break;
+          }
+        }
+
+        if (!nextTarget && firstValidId) {
+          if (currentY < firstValidTop) {
+            nextTarget = { taskId: firstValidId, placement: 'before' };
+          } else if (currentY > lastValidBottom) {
+            nextTarget = { scopeEnd: true };
+          }
+        }
+
+        setDragState((prev) =>
+          prev ? { ...prev, currentY, treeDropTarget: nextTarget } : null
+        );
+        return;
+      }
+
+      // Compute overIndex by comparing pointer Y against live sibling midpoints (for Lists drawer)
       let nextOver = activeDrag.fromIndex;
       const mids = activeDrag.siblingMidpoints;
       if (mids.length > 0) {
@@ -490,17 +564,26 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       const activeDrag = dragStateRef.current;
       if (!activeDrag) return;
 
-      const { kind, parentId, fromIndex, overIndex } = activeDrag;
+      const { kind, fromIndex, overIndex, taskId, treeDropTarget } = activeDrag;
       setDragState(null);
       dragStateRef.current = null;
 
-      if (fromIndex !== overIndex) {
-        if (kind === 'list') {
+      if (kind === 'list') {
+        if (fromIndex !== overIndex) {
           reorderCallbacksRef.current.onReorderLists(fromIndex, overIndex);
-        } else if (kind === 'task') {
-          reorderCallbacksRef.current.onReorderTasks(fromIndex, overIndex);
-        } else if (kind === 'subtask' && parentId) {
-          reorderCallbacksRef.current.onReorderSubtasks(parentId, fromIndex, overIndex);
+        }
+      } else if (kind === 'tree-task' && taskId && treeDropTarget) {
+        if ('scopeEnd' in treeDropTarget) {
+          reorderCallbacksRef.current.onPromoteTaskToScopeEnd?.(taskId);
+        } else {
+          if (treeDropTarget.placement === 'inside') {
+            setExpandedTaskIds((prev) => new Set(prev).add(treeDropTarget.taskId));
+          }
+          reorderCallbacksRef.current.onMoveTaskRelative?.(
+            taskId,
+            treeDropTarget.taskId,
+            treeDropTarget.placement
+          );
         }
       }
 
@@ -532,10 +615,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   const startLongPress = (
     e: React.PointerEvent,
-    kind: 'list' | 'task' | 'subtask',
+    kind: 'list' | 'tree-task',
     groupKey: string,
     fromIndex: number,
-    parentId?: string
+    meta?: { parentId?: string; taskId?: string; taskTitle?: string }
   ) => {
     // Ignore buttons/inputs inside the row so clicking checkboxes or actions works instantly
     const target = e.target as HTMLElement;
@@ -553,10 +636,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       longPressTimerRef.current = null;
       pendingPressRef.current = null;
 
-      // Collect sibling midpoints in this exact drag group
-      const siblingEls = Array.from(
-        document.querySelectorAll(`[data-drag-group="${groupKey}"]`)
-      ) as HTMLElement[];
+      const siblingEls =
+        kind === 'list'
+          ? (Array.from(document.querySelectorAll(`[data-drag-group="${groupKey}"]`)) as HTMLElement[])
+          : [];
 
       const siblingMidpoints = siblingEls.map((el) => {
         const r = el.getBoundingClientRect();
@@ -576,13 +659,16 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       setDragState({
         kind,
         groupKey,
-        parentId,
+        parentId: meta?.parentId,
+        taskId: meta?.taskId,
+        taskTitle: meta?.taskTitle,
         fromIndex,
         overIndex: fromIndex,
         startY,
         currentY: startY,
         itemHeight,
         siblingMidpoints,
+        treeDropTarget: null,
       });
     }, 300);
   };
@@ -1202,36 +1288,41 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const hasChildInput = inlineSubtaskParentId === st.id;
             const isActionsOpen = activeActionTaskId === st.id;
             const isBeingDragged =
-              dragState?.groupKey === subGroupKey && dragState.fromIndex === subIndex;
-            const shiftY = getDragShiftY(subGroupKey, subIndex);
+              dragState?.kind === 'tree-task' && dragState.taskId === st.id;
+            const dropPlacement =
+              dragState?.kind === 'tree-task' &&
+              dragState.treeDropTarget &&
+              'taskId' in dragState.treeDropTarget &&
+              dragState.treeDropTarget.taskId === st.id
+                ? dragState.treeDropTarget.placement
+                : null;
 
             return (
               <div
                 key={st.id}
-                data-drag-group={subGroupKey}
-                onPointerDown={(e) => {
-                  if (!isRenaming) {
-                    startLongPress(e, 'subtask', subGroupKey, subIndex, parentTask.id);
-                  }
-                }}
-                style={{
-                  transform: isBeingDragged
-                    ? `translateY(${dragState.currentY - dragState.startY}px)`
-                    : shiftY !== 0
-                    ? `translateY(${shiftY}px)`
-                    : undefined,
-                  transition: isBeingDragged
-                    ? 'none'
-                    : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
-                }}
                 className={`flex flex-col relative mx-0.5 ${
-                  isBeingDragged
-                    ? 'z-30 rounded-2xl border border-white/50 bg-black'
-                    : ''
+                  isBeingDragged ? 'opacity-30' : ''
                 }`}
               >
+                {dropPlacement === 'before' && (
+                  <div
+                    className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                    style={{ marginLeft: `${Math.min(depth, 4) * 18 + 6}px`, marginRight: '8px' }}
+                  />
+                )}
                 <div
                   data-task-row="true"
+                  data-task-drop-id={st.id}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (!isRenaming) {
+                      startLongPress(e, 'tree-task', subGroupKey, subIndex, {
+                        parentId: parentTask.id,
+                        taskId: st.id,
+                        taskTitle: st.title,
+                      });
+                    }
+                  }}
                   onTouchStart={(e) => handleRowTouchStart(e, st.id)}
                   onTouchMove={(e) => handleRowTouchMove(e, st.id)}
                   onTouchEnd={(e) => handleRowTouchEnd(e, st.id)}
@@ -1249,7 +1340,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       setActiveActionTaskId(null);
                     }
                   }}
-                  className="flex items-start justify-between py-1.5 pr-2 rounded-2xl active:bg-white/[0.04] transition-colors"
+                  className={`flex items-start justify-between py-1.5 pr-2 rounded-2xl transition-colors ${
+                    dropPlacement === 'inside'
+                      ? 'border border-white/60 bg-white/[0.06]'
+                      : 'active:bg-white/[0.04]'
+                  }`}
                   style={{
                     paddingLeft: `${Math.min(depth, 4) * 18 + 6}px`,
                     transform:
@@ -1391,10 +1486,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onCopyTask(st.id);
                         }}
-                        className="p-1.5 rounded-full border border-white/15 text-white/60 active:text-white"
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white active:border-white/40"
                         title="Copy"
                       >
                         <Copy className="w-3 h-3" />
+                        <span>Copy</span>
                       </button>
                     )}
                     {onMoveTask && (
@@ -1405,10 +1501,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onMoveTask(st.id);
                         }}
-                        className="p-1.5 rounded-full border border-white/15 text-white/60 active:text-white"
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white active:border-white/40"
                         title="Move to..."
                       >
                         <FolderInput className="w-3 h-3" />
+                        <span>Move</span>
                       </button>
                     )}
                     <button
@@ -1441,13 +1538,20 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   </div>
                 )}
 
+                {dropPlacement === 'after' && (
+                  <div
+                    className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
+                    style={{ marginLeft: `${Math.min(depth, 4) * 18 + 6}px`, marginRight: '8px' }}
+                  />
+                )}
+
                 {(hasChildren || hasChildInput) && renderSubtasks(st, depth + 1)}
               </div>
             );
           })}
 
           {/* INLINE SUBTASK INPUT RIGHT AT TARGET POSITION (Enter -> next sibling subtask, blur -> auto-save!) */}
-          {hasInlineInput && (
+          {hasInlineInput ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1525,6 +1629,23 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 </button>
               )}
             </form>
+          ) : (
+            isExpanded &&
+            subtasks.length > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openInlineSubtaskInput(parentTask.id);
+                }}
+                style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
+                className="w-full flex items-center gap-2 py-1.5 pr-2 text-left text-[13px] text-white/30 active:text-white/75 transition-colors"
+              >
+                <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add new subtask</span>
+              </button>
+            )
           )}
         </div>
       </div>
@@ -1774,7 +1895,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             setActiveActionTaskId(null);
             if (selectedTaskId) onSelectTask(null);
           }}
-          className="flex-1 overflow-y-auto px-3.5 pt-3 pb-24 space-y-1.5"
+          className="flex-1 overflow-y-auto px-3.5"
           style={{
             transform:
               isRefreshing
@@ -1788,8 +1909,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 : 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1)',
           }}
         >
+        <div className="min-h-full flex flex-col">
+        <div className="my-auto py-6 space-y-1.5">
         {scopeTasks.length === 0 ? (
-          <div className="h-full min-h-[200px] flex items-center justify-center text-white/20 text-sm font-normal">
+          <div className="min-h-[160px] flex items-center justify-center text-white/20 text-sm font-normal">
             {isDrilledDown ? 'No subtasks yet' : 'No tasks yet'}
           </div>
         ) : (
@@ -1798,34 +1921,37 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const hasSubtasks = (task.subtasks || []).length > 0;
             const isActionsOpen = activeActionTaskId === task.id;
             const isBeingDragged =
-              dragState?.groupKey === 'tasks' && dragState.fromIndex === taskIndex;
-            const shiftY = getDragShiftY('tasks', taskIndex);
+              dragState?.kind === 'tree-task' && dragState.taskId === task.id;
+            const dropPlacement =
+              dragState?.kind === 'tree-task' &&
+              dragState.treeDropTarget &&
+              'taskId' in dragState.treeDropTarget &&
+              dragState.treeDropTarget.taskId === task.id
+                ? dragState.treeDropTarget.placement
+                : null;
 
             return (
               <div
                 key={task.id}
-                data-drag-group="tasks"
-                onPointerDown={(e) => {
-                  if (!isRenaming) {
-                    startLongPress(e, 'task', 'tasks', taskIndex);
-                  }
-                }}
-                style={{
-                  transform: isBeingDragged
-                    ? `translateY(${dragState.currentY - dragState.startY}px)`
-                    : shiftY !== 0
-                    ? `translateY(${shiftY}px)`
-                    : undefined,
-                  transition: isBeingDragged
-                    ? 'none'
-                    : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
-                }}
                 className={`flex flex-col relative mx-0.5 ${
-                  isBeingDragged ? 'z-30 rounded-2xl border border-white/50 bg-black' : ''
+                  isBeingDragged ? 'opacity-30' : ''
                 }`}
               >
+                {dropPlacement === 'before' && (
+                  <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
+                )}
                 <div
                   data-task-row="true"
+                  data-task-drop-id={task.id}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (!isRenaming) {
+                      startLongPress(e, 'tree-task', 'tasks', taskIndex, {
+                        taskId: task.id,
+                        taskTitle: task.title,
+                      });
+                    }
+                  }}
                   onTouchStart={(e) => handleRowTouchStart(e, task.id)}
                   onTouchMove={(e) => handleRowTouchMove(e, task.id)}
                   onTouchEnd={(e) => handleRowTouchEnd(e, task.id)}
@@ -1853,7 +1979,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         ? 'none'
                         : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
-                  className="flex items-start justify-between gap-3 py-2.5 px-2.5 rounded-2xl active:bg-white/[0.04] transition-colors"
+                  className={`flex items-start justify-between gap-3 py-2.5 px-2.5 rounded-2xl transition-colors ${
+                    dropPlacement === 'inside'
+                      ? 'border border-white/60 bg-white/[0.06]'
+                      : 'active:bg-white/[0.04]'
+                  }`}
                 >
                   <div className="flex items-start gap-3.5 flex-1 min-w-0">
                     {/* Circular checkbox */}
@@ -1979,10 +2109,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onCopyTask(task.id);
                         }}
-                        className="p-1.5 rounded-full border border-white/20 text-white/60 active:text-white"
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white active:border-white/50"
                         title="Copy"
                       >
                         <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
                       </button>
                     )}
                     {onMoveTask && (
@@ -1993,10 +2124,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onMoveTask(task.id);
                         }}
-                        className="p-1.5 rounded-full border border-white/20 text-white/60 active:text-white"
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white active:border-white/50"
                         title="Move to..."
                       >
                         <FolderInput className="w-3.5 h-3.5" />
+                        <span>Move</span>
                       </button>
                     )}
                     <button
@@ -2029,13 +2161,34 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   </div>
                 )}
 
+                {dropPlacement === 'after' && (
+                  <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
+                )}
+
                 {/* Nested subtask hierarchy + inline subtask input */}
                 {renderSubtasks(task, 1)}
               </div>
             );
           })
         )}
+        {dragState?.kind === 'tree-task' &&
+          dragState.treeDropTarget &&
+          'scopeEnd' in dragState.treeDropTarget && (
+            <div className="h-[2px] bg-white/80 rounded-full mx-2 my-1 pointer-events-none" />
+          )}
+        </div>
+        </div>
         </main>
+
+        {/* Floating drag ghost pill while long-press moving a task/subtask across levels */}
+        {dragState?.kind === 'tree-task' && dragState.taskTitle && (
+          <div
+            className="fixed left-5 right-5 z-50 pointer-events-none px-4 py-2.5 rounded-2xl bg-black border border-white/60 text-sm text-white truncate"
+            style={{ top: `${Math.max(48, dragState.currentY - 24)}px` }}
+          >
+            {dragState.taskTitle}
+          </div>
+        )}
       </div>
 
       {/* Bottom Auto-Save Task Input Bar + Subtle Note Peek Handle */}

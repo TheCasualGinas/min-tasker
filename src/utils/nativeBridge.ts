@@ -12,6 +12,7 @@ interface MinTaskerNativePlugin {
   getAppVersion(): Promise<{ version: string }>;
   checkForUpdates(): Promise<{ status: string; version?: string; message?: string }>;
   downloadAndInstallUpdate(): Promise<{ status: string; version?: string; message?: string }>;
+  copyToClipboard(options: { text: string }): Promise<void>;
   minimizeApp(): Promise<void>;
   addListener(
     eventName: 'syncDataUpdated',
@@ -134,9 +135,9 @@ export function initNativeBridge(): void {
     getAppVersion: async () => {
       try {
         const res = await MinTaskerNative.getAppVersion();
-        return res?.version || '1.0.7';
+        return res?.version || '1.0.8';
       } catch {
-        return '1.0.7';
+        return '1.0.8';
       }
     },
 
@@ -195,6 +196,12 @@ export function initNativeBridge(): void {
         removed = true;
         handle?.remove();
       };
+    },
+
+    copyToClipboard: async (text: string) => {
+      try {
+        await MinTaskerNative.copyToClipboard({ text });
+      } catch {}
     },
 
     minimizeApp: async () => {
