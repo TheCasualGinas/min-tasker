@@ -63,7 +63,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.13');
+  const [version, setVersion] = useState<string>('1.0.14');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -2150,36 +2150,38 @@ export const App: React.FC = () => {
         onChooseFolder={handleReloadFromDisk}
       />
 
-      {/* Fluid Responsive 3-Column Layout (GPU-composited sidebars -> silky-smooth Focus Mode enter & exit) */}
-      <div className="flex-1 w-full h-full flex items-center justify-center pb-6 sm:pb-8 relative overflow-hidden">
-        {/* Left Column: GPU transform + opacity only */}
+      {/* Fluid Responsive 3-Column Layout: real Flexbox columns (impossible to overlap at any zoom/width) + GPU-only Focus Mode fade/slide */}
+      <div className="flex-1 w-full h-full flex items-center justify-between px-5 sm:px-7 lg:px-10 pb-6 sm:pb-8 relative overflow-hidden">
+        {/* Left Column: keeps stable slot during Focus Mode (GPU transform + opacity only -> zero reflow stutter) */}
         <div
-          className={`absolute left-5 sm:left-7 lg:left-10 inset-y-0 pb-6 sm:pb-8 w-[clamp(210px,20vw,310px)] flex items-center justify-start z-20 will-change-[transform,opacity] transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            isLeftOpen && !isFocusMode
-              ? 'opacity-100 translate-x-0 pointer-events-auto'
-              : 'opacity-0 -translate-x-10 pointer-events-none'
+          className={`flex items-center justify-start h-full shrink-0 min-w-0 will-change-[transform,opacity] ${
+            isLeftOpen
+              ? `w-[clamp(170px,20vw,300px)] mr-5 sm:mr-7 lg:mr-10 transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isFocusMode
+                    ? 'opacity-0 -translate-x-10 pointer-events-none'
+                    : 'opacity-100 translate-x-0 pointer-events-auto'
+                }`
+              : 'w-0 mr-0 opacity-0 -translate-x-10 pointer-events-none overflow-hidden transition-[width,margin,transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]'
           }`}
         >
           {renderPanel(leftPanel, false, swapLeftWithCenter, 'left')}
         </div>
 
-        {/* Center Column: Stable slot (no layout reflow fighting sidebars during Focus Mode transition) */}
-        <div
-          className={`flex flex-col items-center justify-center h-full w-full min-w-0 z-10 relative transition-[padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            isLeftOpen ? 'pl-[clamp(242px,23vw,366px)]' : 'pl-6 sm:pl-10'
-          } ${
-            isRightOpen ? 'pr-[clamp(242px,23vw,366px)]' : 'pr-6 sm:pr-10'
-          }`}
-        >
+        {/* Center Column: Automatically fits exact space between Left & Right with guaranteed gap at every zoom level */}
+        <div className="flex flex-col items-center justify-center h-full flex-1 min-w-0 z-10 relative">
           {renderPanel(centerPanel, true, undefined, 'center')}
         </div>
 
-        {/* Right Column: GPU transform + opacity only */}
+        {/* Right Column: keeps stable slot during Focus Mode (GPU transform + opacity only -> zero reflow stutter) */}
         <div
-          className={`absolute right-5 sm:right-7 lg:right-10 inset-y-0 pb-6 sm:pb-8 w-[clamp(210px,20vw,310px)] flex items-center justify-end z-20 will-change-[transform,opacity] transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            isRightOpen && !isFocusMode
-              ? 'opacity-100 translate-x-0 pointer-events-auto'
-              : 'opacity-0 translate-x-10 pointer-events-none'
+          className={`flex items-center justify-end h-full shrink-0 min-w-0 will-change-[transform,opacity] ${
+            isRightOpen
+              ? `w-[clamp(170px,20vw,300px)] ml-5 sm:ml-7 lg:ml-10 transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isFocusMode
+                    ? 'opacity-0 translate-x-10 pointer-events-none'
+                    : 'opacity-100 translate-x-0 pointer-events-auto'
+                }`
+              : 'w-0 ml-0 opacity-0 translate-x-10 pointer-events-none overflow-hidden transition-[width,margin,transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]'
           }`}
         >
           {renderPanel(rightPanel, false, swapRightWithCenter, 'right')}

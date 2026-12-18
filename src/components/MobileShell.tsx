@@ -172,7 +172,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.13');
+  const [appVersion, setAppVersion] = useState<string>('1.0.14');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
