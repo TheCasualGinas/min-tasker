@@ -89,11 +89,23 @@ public class MinTaskerNativePlugin extends Plugin {
     };
 
     private static MinTaskerNativePlugin activeInstance = null;
+    private static volatile String pendingQuickAction = null;
 
     public static void dispatchHardwareBack() {
         MinTaskerNativePlugin inst = activeInstance;
         if (inst != null) {
             inst.notifyListeners("hardwareBack", new JSObject());
+        }
+    }
+
+    public static void dispatchQuickAction(String action) {
+        if (action == null || action.isEmpty()) return;
+        pendingQuickAction = action;
+        MinTaskerNativePlugin inst = activeInstance;
+        if (inst != null) {
+            JSObject payload = new JSObject();
+            payload.put("action", action);
+            inst.notifyListeners("quickAction", payload);
         }
     }
 
@@ -1120,6 +1132,29 @@ public class MinTaskerNativePlugin extends Plugin {
             } catch (Exception ignored) {}
             call.resolve();
         });
+    }
+
+    @PluginMethod
+    public void consumePendingQuickAction(PluginCall call) {
+        String action = pendingQuickAction;
+        pendingQuickAction = null;
+        JSObject ret = new JSObject();
+        ret.put("action", action);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void updateWidgetState(PluginCall call) {
+        String listName = call.getString("listName", "Min Tasker");
+        String tasksJson = call.getString("tasksJson", "[]");
+        getPrefs()
+            .edit()
+            .putString(TasksWidgetProvider.KEY_WIDGET_LIST_NAME, listName)
+            .putString(TasksWidgetProvider.KEY_WIDGET_TASKS_JSON, tasksJson)
+            .apply();
+        TasksWidgetProvider.refreshAllWidgets(getContext());
+        QuickActionsWidgetProvider.refreshAllWidgets(getContext());
+        call.resolve();
     }
 
     @PluginMethod

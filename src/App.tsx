@@ -63,7 +63,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.15');
+  const [version, setVersion] = useState<string>('1.0.16');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;

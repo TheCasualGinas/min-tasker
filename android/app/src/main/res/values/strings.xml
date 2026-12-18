@@ -4,4 +4,10 @@
     <string name="title_activity_main">Min Tasker</string>
     <string name="package_name">com.mintasker.app</string>
     <string name="custom_url_scheme">com.mintasker.app</string>
+    <string name="shortcut_add_task_short">Add Task</string>
+    <string name="shortcut_add_task_long">Quick Add Task</string>
+    <string name="shortcut_add_note_short">Add Note</string>
+    <string name="shortcut_add_note_long">Quick Add Note</string>
+    <string name="widget_quick_actions_name">Min Tasker · Quick Add</string>
+    <string name="widget_tasks_name">Min Tasker · Tasks</string>
 </resources>

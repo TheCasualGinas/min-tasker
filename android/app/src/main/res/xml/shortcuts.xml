@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_add_task"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_add_task"
+        android:shortcutShortLabel="@string/shortcut_add_task_short"
+        android:shortcutLongLabel="@string/shortcut_add_task_long">
+        <intent
+            android:action="com.mintasker.app.ACTION_QUICK_ADD_TASK"
+            android:targetPackage="com.mintasker.app"
+            android:targetClass="com.mintasker.app.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_add_note"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_add_note"
+        android:shortcutShortLabel="@string/shortcut_add_note_short"
+        android:shortcutLongLabel="@string/shortcut_add_note_long">
+        <intent
+            android:action="com.mintasker.app.ACTION_QUICK_ADD_NOTE"
+            android:targetPackage="com.mintasker.app"
+            android:targetClass="com.mintasker.app.MainActivity" />
+    </shortcut>
+</shortcuts>

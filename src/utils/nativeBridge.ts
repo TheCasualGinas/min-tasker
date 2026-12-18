@@ -13,6 +13,8 @@ interface MinTaskerNativePlugin {
   checkForUpdates(): Promise<{ status: string; version?: string; message?: string }>;
   downloadAndInstallUpdate(): Promise<{ status: string; version?: string; message?: string }>;
   copyToClipboard(options: { text: string }): Promise<void>;
+  consumePendingQuickAction(): Promise<{ action?: string | null }>;
+  updateWidgetState(options: { listName: string; tasksJson: string }): Promise<void>;
   minimizeApp(): Promise<void>;
   addListener(
     eventName: 'syncDataUpdated',
@@ -25,6 +27,10 @@ interface MinTaskerNativePlugin {
   addListener(
     eventName: 'hardwareBack',
     listenerFunc: () => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'quickAction',
+    listenerFunc: (payload: { action?: string }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -135,9 +141,9 @@ export function initNativeBridge(): void {
     getAppVersion: async () => {
       try {
         const res = await MinTaskerNative.getAppVersion();
-        return res?.version || '1.0.15';
+        return res?.version || '1.0.16';
       } catch {
-        return '1.0.15';
+        return '1.0.16';
       }
     },
 
@@ -196,6 +202,40 @@ export function initNativeBridge(): void {
         removed = true;
         handle?.remove();
       };
+    },
+
+    onQuickAction: (callback) => {
+      let handle: PluginListenerHandle | null = null;
+      let removed = false;
+      MinTaskerNative.addListener('quickAction', (payload) => {
+        if (!removed && payload?.action) callback(payload.action);
+      }).then((h) => {
+        if (removed) h.remove();
+        else handle = h;
+      });
+
+      return () => {
+        removed = true;
+        handle?.remove();
+      };
+    },
+
+    consumePendingQuickAction: async () => {
+      try {
+        const res = await MinTaskerNative.consumePendingQuickAction();
+        return res?.action || null;
+      } catch {
+        return null;
+      }
+    },
+
+    updateWidgetState: async (listName: string, taskTitles: string[]) => {
+      try {
+        await MinTaskerNative.updateWidgetState({
+          listName,
+          tasksJson: JSON.stringify(taskTitles),
+        });
+      } catch {}
     },
 
     copyToClipboard: async (text: string) => {

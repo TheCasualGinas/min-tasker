@@ -1,5 +1,7 @@
 package com.mintasker.app;
 
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,9 +20,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         registerPlugin(MinTaskerNativePlugin.class);
         super.onCreate(savedInstanceState);
 
+        handleQuickActionIntent(getIntent());
         applyPureBlackImmersiveFullscreen();
 
         // Apply bottom IME / navigation inset padding cleanly so soft keyboard never hides inputs on Android 10-15
@@ -47,6 +51,23 @@ public class MainActivity extends BridgeActivity {
                 MinTaskerNativePlugin.dispatchHardwareBack();
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleQuickActionIntent(intent);
+    }
+
+    private void handleQuickActionIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (QuickActionsWidgetProvider.ACTION_QUICK_ADD_TASK.equals(action)) {
+            MinTaskerNativePlugin.dispatchQuickAction("add-task");
+        } else if (QuickActionsWidgetProvider.ACTION_QUICK_ADD_NOTE.equals(action)) {
+            MinTaskerNativePlugin.dispatchQuickAction("add-note");
+        }
     }
 
     @Override

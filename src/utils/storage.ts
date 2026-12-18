@@ -23,6 +23,9 @@ declare global {
         callback: (payload: { status: string; version?: string; percent?: number; message?: string }) => void
       ) => () => void;
       onHardwareBack?: (callback: () => void) => () => void;
+      onQuickAction?: (callback: (action: string) => void) => () => void;
+      consumePendingQuickAction?: () => Promise<string | null>;
+      updateWidgetState?: (listName: string, taskTitles: string[]) => Promise<void>;
       copyToClipboard?: (text: string) => Promise<void>;
       minimizeApp?: () => Promise<void>;
       getZoomFactor?: () => Promise<number>;
