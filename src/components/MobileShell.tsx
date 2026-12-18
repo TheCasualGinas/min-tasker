@@ -182,7 +182,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.18');
+  const [appVersion, setAppVersion] = useState<string>('1.0.19');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -2269,7 +2269,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 aria-label="Add new subtask"
                 className="w-full flex items-center gap-2.5 py-2 pr-3 text-white/30 active:text-white/75 transition-colors"
               >
-                <div className="flex-1 h-[1px] bg-white/12" />
                 <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                 <div className="flex-1 h-[1px] bg-white/12" />
               </button>

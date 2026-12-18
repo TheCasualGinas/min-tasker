@@ -1134,7 +1134,7 @@ public class MinTaskerNativePlugin extends Plugin {
                 return info.versionName;
             }
         } catch (Exception ignored) {}
-        return "1.0.18";
+        return "1.0.19";
     }
 
     private static int compareVersions(String remote, String current) {

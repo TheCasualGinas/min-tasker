@@ -1319,7 +1319,6 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               title="Add new subtask"
               className="group/addsub w-full flex items-center gap-2.5 py-2 pr-3 text-white/25 hover:text-white/65 transition-colors cursor-pointer"
             >
-              <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
               <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
               <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
             </button>
@@ -2009,10 +2008,14 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 }
               }, 30);
             }}
-            className="w-full flex items-center gap-2.5 px-5 sm:px-6 py-2 text-left text-sm text-white/25 hover:text-white/65 transition-colors cursor-pointer"
+            aria-label="Add new subtask"
+            title="Add new subtask"
+            className={`group/addsub w-full flex items-center gap-2.5 py-2 ${
+              isCenterMode ? 'px-5 sm:px-6' : 'px-3'
+            } text-white/25 hover:text-white/65 transition-colors cursor-pointer`}
           >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>Add new subtask</span>
+            <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+            <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
           </button>
         )}
 
