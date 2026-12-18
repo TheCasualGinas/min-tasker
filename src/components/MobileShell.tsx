@@ -12,6 +12,7 @@ import {
   Maximize2,
   Minimize2,
   ChevronRight,
+  ChevronUp,
   CornerDownRight,
   Pencil,
   Undo2,
@@ -23,11 +24,13 @@ import {
   Download,
   RefreshCw,
   CheckCircle2,
+  Paperclip,
 } from 'lucide-react';
-import { Task, TaskList } from '../types';
+import { Attachment, Task, TaskList } from '../types';
 import { patchViewState, saveTaskScrollTop } from '../utils/storage';
 import { LShapeIcon, FullViewIcon } from './CenterTaskView';
 import { ObsidianEditor, ObsidianEditorHandle } from './ObsidianEditor';
+import { AttachmentSection } from './AttachmentSection';
 import {
   flattenTasks,
   isDescendantOrSelf,
@@ -88,6 +91,10 @@ interface MobileShellProps {
   onMoveTask?: (taskId: string) => void;
   onUpdateTaskNotes: (notes: string) => void;
   onUpdateListDescription: (listId: string, description: string) => void;
+  onAddTaskAttachment?: (taskId: string, attachment: Attachment) => void;
+  onDeleteTaskAttachment?: (taskId: string, attachmentId: string) => void;
+  onAddListAttachment?: (listId: string, attachment: Attachment) => void;
+  onDeleteListAttachment?: (listId: string, attachmentId: string) => void;
   currentDataDir?: string;
   onChooseDataFolder: () => Promise<void> | void;
   onRefreshData?: () => Promise<void> | void;
@@ -162,6 +169,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onMoveTask,
   onUpdateTaskNotes,
   onUpdateListDescription,
+  onAddTaskAttachment,
+  onDeleteTaskAttachment,
+  onAddListAttachment,
+  onDeleteListAttachment,
   currentDataDir,
   onChooseDataFolder,
   onRefreshData,
@@ -172,7 +183,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.16');
+  const [appVersion, setAppVersion] = useState<string>('1.0.17');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -541,12 +552,27 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const justDraggedNoteOverlayRef = useRef(false);
   const noteBodyScrollRef = useRef<HTMLDivElement>(null);
 
-  // Task/subtask row swipe (Right -> Left opens icon toolbar; Left -> Right opens Lists drawer everywhere!)
-  // Quick Double Tap on a task/subtask or blank space creates a Divider!
-  const rowSwipeRef = useRef<{ taskId: string; x: number; y: number; time: number; locked: 'h' | 'v' | null } | null>(null);
-  const [swipingRow, setSwipingRow] = useState<{ taskId: string; offsetX: number } | null>(null);
-  const justSwipedRowRef = useRef(false);
-  const lastTapRef = useRef<{ targetKey: string; time: number; toggledExpandId?: string } | null>(null);
+  // Multi-tap gesture state (1 tap: rename/expand, 2 quick taps: icon toolbar, 3 quick taps: Divider line!)
+  // Right->Left swipe ANYWHERE on screen slides open the Note panel; Left->Right anywhere opens Lists!
+  const justSwipedMainRef = useRef(false);
+  const tapStateRef = useRef<{
+    targetKey: string;
+    count: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+
+  const clearPendingTap = () => {
+    if (tapStateRef.current?.timer) {
+      clearTimeout(tapStateRef.current.timer);
+    }
+    tapStateRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      clearPendingTap();
+    };
+  }, []);
 
   // Pull-to-refresh state
   const [pullDistance, setPullDistance] = useState(0);
@@ -724,6 +750,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   useEffect(() => {
     const handleAndroidBack = () => {
+      if (document.querySelector('[data-attachment-lightbox="true"]')) {
+        window.dispatchEvent(new CustomEvent('mintasker:close-lightbox'));
+        return;
+      }
       const st = backStateRef.current;
       if (st.noteSheetMode !== 'closed') {
         setNoteSheetMode('closed');
@@ -964,6 +994,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         } catch {}
       }
 
+      clearPendingTap();
       setActiveActionTaskId(null);
       setDragState({
         kind,
@@ -1123,103 +1154,27 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
   };
 
-  // Row swipe (Right -> Left opens icon toolbar; Left -> Right passes straight through to open Lists drawer!):
-  // Edge swipes (<= 36px from left or right edge) pass straight through to main screen for instant Lists / Note drawers.
-  const handleRowTouchStart = (e: React.TouchEvent, taskId: string) => {
-    if (e.touches.length !== 1 || dragStateRef.current) return;
-    const target = e.target as HTMLElement;
-    if (target.closest('input, textarea')) return;
-    const t = e.touches[0];
-    const vw = window.innerWidth || 390;
-    if (t.clientX <= 36 || t.clientX >= vw - 36) {
-      rowSwipeRef.current = null;
-      return;
-    }
-    rowSwipeRef.current = {
-      taskId,
-      x: t.clientX,
-      y: t.clientY,
-      time: Date.now(),
-      locked: null,
-    };
-  };
-
-  const handleRowTouchMove = (e: React.TouchEvent, taskId: string) => {
-    const start = rowSwipeRef.current;
-    if (!start || start.taskId !== taskId || e.touches.length !== 1) return;
-    if (dragStateRef.current || pinchStateRef.current) {
-      rowSwipeRef.current = null;
-      setSwipingRow(null);
-      return;
-    }
-    const t = e.touches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-
-    if (!start.locked && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
-      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.1) {
-        start.locked = 'h';
-        swipeStartRef.current = null;
-        if (longPressTimerRef.current) {
-          clearTimeout(longPressTimerRef.current);
-          longPressTimerRef.current = null;
-        }
-        pendingPressRef.current = null;
-      } else {
-        // Left -> Right (dx > 0) stays unlocked here so main screen cleanly drags the Lists drawer open!
-        start.locked = 'v';
-      }
+  // Multi-tap state machine on any task/subtask row:
+  // - Single tap: if has subtasks & collapsed -> expand; else (no subtasks OR already expanded) -> inline rename!
+  // - Quick double tap: toggle uniform icon action toolbar!
+  // - Quick triple tap: insert Divider line right below (instant 0ms on 3rd tap)!
+  const handleTaskRowTap = (task: Task, hasChildren: boolean, isExpanded: boolean) => {
+    const key = `row:${task.id}`;
+    const prev = tapStateRef.current;
+    let nextCount = 1;
+    if (prev && prev.targetKey === key) {
+      if (prev.timer) clearTimeout(prev.timer);
+      nextCount = prev.count + 1;
+    } else {
+      clearPendingTap();
+      nextCount = 1;
     }
 
-    if (start.locked === 'h') {
-      const offsetX = Math.max(-48, Math.min(0, dx * 0.72));
-      setSwipingRow({ taskId, offsetX });
-    }
-  };
-
-  const handleRowTouchEnd = (e: React.TouchEvent, taskId: string) => {
-    const start = rowSwipeRef.current;
-    if (!start || start.taskId !== taskId || e.changedTouches.length !== 1) return;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    const dt = Math.max(1, Date.now() - start.time);
-    const vx = dx / dt;
-    const wasLockedH = start.locked === 'h';
-    rowSwipeRef.current = null;
-    setSwipingRow(null);
-
-    if (dragStateRef.current) return;
-
-    if (wasLockedH && (dx < -24 || vx < -0.3) && Math.abs(dx) > Math.abs(dy) * 1.1) {
-      e.stopPropagation();
-      swipeStartRef.current = null;
-      setActiveActionTaskId(taskId);
-      if (navigator.vibrate) {
-        try {
-          navigator.vibrate(10);
-        } catch {}
-      }
-      justSwipedRowRef.current = true;
-      setTimeout(() => {
-        justSwipedRowRef.current = false;
-      }, 220);
-    }
-  };
-
-  // Quick Double Tap on any task/subtask inserts a Divider immediately below it (replaces Left->Right slice!)
-  const handleTaskRowTap = (taskId: string, canExpand: boolean) => {
-    const now = Date.now();
-    const prevTap = lastTapRef.current;
-
-    if (prevTap && prevTap.targetKey === `row:${taskId}` && now - prevTap.time <= 300) {
-      lastTapRef.current = null;
-      // Undo accidental expand toggle from tap #1 if this task has subtasks
-      if (prevTap.toggledExpandId === taskId) {
-        toggleExpand(taskId);
-      }
+    if (nextCount >= 3) {
+      tapStateRef.current = null;
+      setActiveActionTaskId(null);
       if (!isLockedCompletedView && onInsertDivider) {
-        onInsertDivider(taskId, 'after');
+        onInsertDivider(task.id, 'after');
         if (navigator.vibrate) {
           try {
             navigator.vibrate(14);
@@ -1229,24 +1184,99 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       return;
     }
 
-    lastTapRef.current = {
-      targetKey: `row:${taskId}`,
-      time: now,
-      toggledExpandId: canExpand ? taskId : undefined,
-    };
+    if (nextCount === 2) {
+      const timer = setTimeout(() => {
+        tapStateRef.current = null;
+        setActiveActionTaskId((cur) => (cur === task.id ? null : task.id));
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(8);
+          } catch {}
+        }
+      }, 220);
+      tapStateRef.current = { targetKey: key, count: 2, timer };
+      return;
+    }
 
-    if (canExpand) {
-      toggleExpand(taskId);
+    const wasActionOpenOnThis = activeActionTaskId === task.id;
+    const timer = setTimeout(() => {
+      tapStateRef.current = null;
+      if (wasActionOpenOnThis) {
+        setActiveActionTaskId(null);
+        return;
+      }
+      if (activeActionTaskId) {
+        setActiveActionTaskId(null);
+      }
+      if (hasChildren && !isExpanded) {
+        setExpandedTaskIds((prevSet) => new Set(prevSet).add(task.id));
+      } else {
+        startRenamingTaskAtEnd(task);
+      }
+    }, 230);
+    tapStateRef.current = { targetKey: key, count: 1, timer };
+  };
+
+  // Multi-tap state machine on Divider lines:
+  // - Single tap: close toolbar if open, else rename divider label
+  // - Quick double tap: toggle divider toolbar (Rename / Move / Delete)
+  // - Quick triple tap: insert another divider right below
+  const handleDividerRowTap = (divider: Task) => {
+    const key = `div:${divider.id}`;
+    const prev = tapStateRef.current;
+    let nextCount = 1;
+    if (prev && prev.targetKey === key) {
+      if (prev.timer) clearTimeout(prev.timer);
+      nextCount = prev.count + 1;
+    } else {
+      clearPendingTap();
+      nextCount = 1;
     }
-    if (activeActionTaskId) {
+
+    if (nextCount >= 3) {
+      tapStateRef.current = null;
       setActiveActionTaskId(null);
+      if (!isLockedCompletedView && onInsertDivider) {
+        onInsertDivider(divider.id, 'after');
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(14);
+          } catch {}
+        }
+      }
+      return;
     }
+
+    if (nextCount === 2) {
+      const timer = setTimeout(() => {
+        tapStateRef.current = null;
+        setActiveActionTaskId((cur) => (cur === divider.id ? null : divider.id));
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(8);
+          } catch {}
+        }
+      }, 220);
+      tapStateRef.current = { targetKey: key, count: 2, timer };
+      return;
+    }
+
+    const wasActionOpenOnThis = activeActionTaskId === divider.id;
+    const timer = setTimeout(() => {
+      tapStateRef.current = null;
+      if (wasActionOpenOnThis) {
+        setActiveActionTaskId(null);
+        return;
+      }
+      startRenamingDivider(divider);
+    }, 230);
+    tapStateRef.current = { targetKey: key, count: 1, timer };
   };
 
   // Main screen gestures (direct-DOM 120fps GPU tracking + 2-finger pinch-to-zoom):
   // - 2-finger pinch: live responsive rem zoom (75% - 135%, zero hidden/clipped info!)
   // - Left -> Right ANYWHERE (even on task rows!): 120fps live-drag Lists drawer open from left!
-  // - Right -> Left (right edge >= vw - 44px or blank area): 120fps live-drag Note panel open from right!
+  // - Right -> Left ANYWHERE (even on task rows!): 120fps live-drag Note panel open from right!
   // - Pull Down from top: Pull-to-Refresh (reloads Syncthing files & checks updates)
   const getDrawerWidthPx = () => Math.min(330, Math.round((window.innerWidth || 390) * 0.82));
   const getNoteWidthPx = () => Math.min(360, Math.round((window.innerWidth || 390) * 0.86));
@@ -1260,7 +1290,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       if (dist > 15) {
         pinchStateRef.current = { startDist: dist, startZoom: mobileZoomRef.current };
         swipeStartRef.current = null;
-        rowSwipeRef.current = null;
+        clearPendingTap();
         applyListsDom(isListsOpen ? 1 : 0, false);
         applyNoteDom(noteSheetMode !== 'closed' ? 1 : 0, false);
         if (!isRefreshingRef.current) setPullDistance(0);
@@ -1317,21 +1347,21 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
     const scrollTop = taskStreamRef.current?.scrollTop ?? 0;
-    const vw = window.innerWidth || 390;
 
     if (!start.mode && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
       if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-        // Left -> Right ANYWHERE opens Lists drawer! (No more slice conflict!)
+        // Left -> Right ANYWHERE opens Lists drawer!
         start.mode = 'open-lists';
-        rowSwipeRef.current = null;
+        clearPendingTap();
         if (longPressTimerRef.current) {
           clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = null;
         }
         pendingPressRef.current = null;
-      } else if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15 && (start.startedOnBlank || start.x >= vw - 44)) {
+      } else if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        // Right -> Left ANYWHERE opens Note panel!
         start.mode = 'open-note';
-        rowSwipeRef.current = null;
+        clearPendingTap();
         if (longPressTimerRef.current) {
           clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = null;
@@ -1339,6 +1369,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         pendingPressRef.current = null;
       } else if (start.atTop && scrollTop <= 1 && dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.2) {
         start.mode = 'pull';
+        clearPendingTap();
         if (longPressTimerRef.current) {
           clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = null;
@@ -1413,6 +1444,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const vx = dx / dt;
 
     if (start.mode === 'open-lists') {
+      justSwipedMainRef.current = true;
+      setTimeout(() => {
+        justSwipedMainRef.current = false;
+      }, 220);
       if (start.lastProgress >= 0.2 || vx >= 0.28) {
         commitDraftIfAny(false);
         commitInlineSubtaskIfAny('close');
@@ -1425,6 +1460,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
 
     if (start.mode === 'open-note') {
+      justSwipedMainRef.current = true;
+      setTimeout(() => {
+        justSwipedMainRef.current = false;
+      }, 220);
       if (start.lastProgress >= 0.2 || vx <= -0.28) {
         applyNoteDom(1, true);
         openNoteHalf(null);
@@ -1539,17 +1578,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
     renamingTaskIdRef.current = targetTask.id;
     renameTaskValueRef.current = targetTask.title;
-    setRenamingTaskId(targetTask.id);
-    setRenameTaskValue(targetTask.title);
-    setActiveActionTaskId(null);
-    setTimeout(() => {
-      const input = document.getElementById(`mobile-rename-task-${targetTask.id}`) as HTMLInputElement | null;
-      if (input) {
-        input.focus({ preventScroll: true });
-        input.selectionStart = input.selectionEnd = input.value.length;
-        scrollElementIntoView(input);
-      }
-    }, 30);
+    flushSync(() => {
+      setRenamingTaskId(targetTask.id);
+      setRenameTaskValue(targetTask.title);
+      setActiveActionTaskId(null);
+    });
+    const input = document.getElementById(`mobile-rename-task-${targetTask.id}`) as HTMLInputElement | null;
+    if (input) {
+      input.focus({ preventScroll: true });
+      input.selectionStart = input.selectionEnd = input.value.length;
+      scrollElementIntoView(input);
+    }
   };
 
   const handleSaveTaskRename = (taskId: string, allowEmpty = false) => {
@@ -1664,38 +1703,46 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           return (
             <div key={node.id} className="flex flex-col">
               <div
-                onClick={() => {
-                  onSelectListAndDrillDown(listId, node.id);
-                  setIsListsOpen(false);
-                  setIsListsFullscreen(false);
-                }}
-                style={{ paddingLeft: `${Math.min(depth, 5) * 16 + 10}px` }}
-                className={`flex items-center justify-between pr-2 py-1.5 rounded-xl transition-colors cursor-pointer ${
+                style={{ paddingLeft: `${Math.min(depth, 5) * 14 + 6}px` }}
+                className={`flex items-center justify-between pr-2 rounded-xl transition-colors ${
                   isCurrentlyDrilled
                     ? 'bg-white/[0.08] text-white'
-                    : 'text-white/55 active:text-white active:bg-white/[0.04]'
+                    : 'text-white/55'
                 }`}
               >
-                <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                  <LShapeIcon className="w-3 h-3 text-white/30 shrink-0" />
+                <div className="flex items-center shrink-0 mr-2">
+                  <LShapeIcon className="w-3 h-3 text-white/30 shrink-0 mr-1" />
                   {hasChildren ? (
                     <button
                       type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         toggleDrawerExpand(node.id);
                       }}
-                      className="p-0.5 text-white/40 active:text-white shrink-0"
+                      aria-label={isNodeExpanded ? 'Collapse subtasks' : 'Expand subtasks'}
+                      className="w-10 h-9 rounded-xl flex items-center justify-center text-white/40 active:text-white active:bg-white/10 transition-colors shrink-0"
                     >
                       <ChevronRight
-                        className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                          isNodeExpanded ? 'rotate-90 text-white/75' : ''
+                        className={`w-4 h-4 transition-transform duration-200 ${
+                          isNodeExpanded ? 'rotate-90 text-white/80' : ''
                         }`}
                       />
                     </button>
                   ) : (
-                    <span className="w-1.5 h-1.5 rounded-full bg-white/25 shrink-0 ml-1 mr-0.5" />
+                    <span className="w-6 h-9 flex items-center justify-center shrink-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-white/25" />
+                    </span>
                   )}
+                </div>
+                <div
+                  onClick={() => {
+                    onSelectListAndDrillDown(listId, node.id);
+                    setIsListsOpen(false);
+                    setIsListsFullscreen(false);
+                  }}
+                  className="flex items-center justify-between flex-1 min-w-0 py-2 cursor-pointer active:text-white"
+                >
                   <span
                     className={`text-sm font-normal truncate ${
                       node.completed ? 'line-through opacity-40' : ''
@@ -1703,12 +1750,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   >
                     {node.title}
                   </span>
+                  {hasChildren && (
+                    <span className="text-[11px] font-sans font-light text-white/30 shrink-0 ml-2">
+                      {children.length}
+                    </span>
+                  )}
                 </div>
-                {hasChildren && (
-                  <span className="text-[11px] font-sans font-light text-white/30 shrink-0 ml-2">
-                    {children.length}
-                  </span>
-                )}
               </div>
 
               {hasChildren && (
@@ -1751,6 +1798,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const isRenaming = !isDivider && renamingTaskId === st.id;
             const hasChildren = !isDivider && (st.subtasks || []).length > 0;
             const hasChildInput = !isDivider && inlineSubtaskParentId === st.id;
+            const isSubExpanded = expandedTaskIds.has(st.id) || hasChildInput;
             const isActionsOpen = activeActionTaskId === st.id;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === st.id;
@@ -1791,28 +1839,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         });
                       }
                     }}
-                    onTouchStart={(e) => handleRowTouchStart(e, st.id)}
-                    onTouchMove={(e) => handleRowTouchMove(e, st.id)}
-                    onTouchEnd={(e) => handleRowTouchEnd(e, st.id)}
-                    onTouchCancel={() => {
-                      rowSwipeRef.current = null;
-                      setSwipingRow(null);
-                    }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (justDraggedRef.current || justSwipedRowRef.current || isRenamingDivider) return;
-                      setActiveActionTaskId((prev) => (prev === st.id ? null : st.id));
+                      if (justDraggedRef.current || justSwipedMainRef.current || isRenamingDivider) return;
+                      handleDividerRowTap(st);
                     }}
                     style={{
                       paddingLeft: `${Math.min(depth, 4) * 18 + 6}px`,
-                      transform:
-                        swipingRow?.taskId === st.id
-                          ? `translateX(${swipingRow.offsetX}px)`
-                          : undefined,
-                      transition:
-                        swipingRow?.taskId === st.id
-                          ? 'none'
-                          : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
                     className="flex items-end gap-2.5 py-2.5 pr-3 rounded-2xl"
                   >
@@ -1945,17 +1978,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       });
                     }
                   }}
-                  onTouchStart={(e) => handleRowTouchStart(e, st.id)}
-                  onTouchMove={(e) => handleRowTouchMove(e, st.id)}
-                  onTouchEnd={(e) => handleRowTouchEnd(e, st.id)}
-                  onTouchCancel={() => {
-                    rowSwipeRef.current = null;
-                    setSwipingRow(null);
-                  }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (justDraggedRef.current || justSwipedRowRef.current || isRenaming) return;
-                    handleTaskRowTap(st.id, hasChildren);
+                    if (justDraggedRef.current || justSwipedMainRef.current || isRenaming) return;
+                    handleTaskRowTap(st, hasChildren, isSubExpanded);
                   }}
                   className={`flex items-start justify-between py-1.5 pr-2 rounded-2xl transition-colors ${
                     dropPlacement === 'inside'
@@ -1964,14 +1990,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   }`}
                   style={{
                     paddingLeft: `${Math.min(depth, 4) * 18 + 6}px`,
-                    transform:
-                      swipingRow?.taskId === st.id
-                        ? `translateX(${swipingRow.offsetX}px)`
-                        : undefined,
-                    transition:
-                      swipingRow?.taskId === st.id
-                        ? 'none'
-                        : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
                 >
                   <div className="flex items-start gap-2.5 flex-1 min-w-0 pr-2">
@@ -2028,6 +2046,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              clearPendingTap();
                               openNoteHalf(st.id);
                             }}
                             className="inline-flex items-center ml-1.5 text-white/45 active:text-white align-middle p-0.5"
@@ -2035,9 +2054,37 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                             <FileText className="w-3.5 h-3.5 inline shrink-0" />
                           </button>
                         )}
+                        {st.attachments && st.attachments.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              clearPendingTap();
+                              openNoteHalf(st.id);
+                            }}
+                            className="inline-flex items-center ml-1 text-white/45 active:text-white align-middle p-0.5"
+                          >
+                            <Paperclip className="w-3.5 h-3.5 inline shrink-0" />
+                          </button>
+                        )}
                       </span>
                     )}
                   </div>
+                  {hasChildren && isSubExpanded && !isRenaming && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        clearPendingTap();
+                        toggleExpand(st.id);
+                      }}
+                      aria-label="Collapse subtasks"
+                      className="p-1.5 -mr-1 text-white/30 active:text-white transition-colors shrink-0 self-center"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Uniform icon-only action toolbar for subtask (swipe Right->Left) */}
@@ -2271,12 +2318,31 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const noteContent = isTaskNoteMode
     ? selectedTaskForNote?.notes || ''
     : activeList?.description || '';
+  const noteAttachments = isTaskNoteMode
+    ? selectedTaskForNote?.attachments || []
+    : activeList?.attachments || [];
 
   const handleNoteChange = (newText: string) => {
     if (isTaskNoteMode && selectedTaskForNote) {
       onUpdateTaskNotes(newText);
     } else if (activeList) {
       onUpdateListDescription(activeList.id, newText);
+    }
+  };
+
+  const handleAddNoteAttachment = (attachment: Attachment) => {
+    if (isTaskNoteMode && selectedTaskForNote) {
+      onAddTaskAttachment?.(selectedTaskForNote.id, attachment);
+    } else if (activeList) {
+      onAddListAttachment?.(activeList.id, attachment);
+    }
+  };
+
+  const handleDeleteNoteAttachment = (attachmentId: string) => {
+    if (isTaskNoteMode && selectedTaskForNote) {
+      onDeleteTaskAttachment?.(selectedTaskForNote.id, attachmentId);
+    } else if (activeList) {
+      onDeleteListAttachment?.(activeList.id, attachmentId);
     }
   };
 
@@ -2509,13 +2575,21 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             }, 140);
           }}
           onClick={(e) => {
+            if (justDraggedRef.current || justSwipedMainRef.current) return;
             const target = e.target as HTMLElement;
             const clickedOnBlank = !target.closest('[data-task-row="true"], button, input, textarea');
             if (clickedOnBlank && !isLockedCompletedView && onInsertDivider) {
-              const now = Date.now();
-              const prevTap = lastTapRef.current;
-              if (prevTap && prevTap.targetKey === 'blank' && now - prevTap.time <= 300) {
-                lastTapRef.current = null;
+              const prev = tapStateRef.current;
+              let nextCount = 1;
+              if (prev && prev.targetKey === 'blank') {
+                if (prev.timer) clearTimeout(prev.timer);
+                nextCount = prev.count + 1;
+              } else {
+                clearPendingTap();
+                nextCount = 1;
+              }
+              if (nextCount >= 3) {
+                tapStateRef.current = null;
                 onInsertDivider(null, 'end');
                 if (navigator.vibrate) {
                   try {
@@ -2524,7 +2598,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 }
                 return;
               }
-              lastTapRef.current = { targetKey: 'blank', time: now };
+              const timer = setTimeout(() => {
+                tapStateRef.current = null;
+              }, 260);
+              tapStateRef.current = { targetKey: 'blank', count: nextCount, timer };
             }
             setActiveActionTaskId(null);
             if (selectedTaskId) onSelectTask(null);
@@ -2558,6 +2635,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const isDivider = isDividerTask(task);
             const isRenaming = !isDivider && renamingTaskId === task.id;
             const hasSubtasks = !isDivider && (task.subtasks || []).length > 0;
+            const isTaskExpanded =
+              expandedTaskIds.has(task.id) || inlineSubtaskParentId === task.id;
             const isActionsOpen = activeActionTaskId === task.id;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === task.id;
@@ -2595,27 +2674,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         });
                       }
                     }}
-                    onTouchStart={(e) => handleRowTouchStart(e, task.id)}
-                    onTouchMove={(e) => handleRowTouchMove(e, task.id)}
-                    onTouchEnd={(e) => handleRowTouchEnd(e, task.id)}
-                    onTouchCancel={() => {
-                      rowSwipeRef.current = null;
-                      setSwipingRow(null);
-                    }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (justDraggedRef.current || justSwipedRowRef.current || isRenamingDivider) return;
-                      setActiveActionTaskId((prev) => (prev === task.id ? null : task.id));
-                    }}
-                    style={{
-                      transform:
-                        swipingRow?.taskId === task.id
-                          ? `translateX(${swipingRow.offsetX}px)`
-                          : undefined,
-                      transition:
-                        swipingRow?.taskId === task.id
-                          ? 'none'
-                          : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+                      if (justDraggedRef.current || justSwipedMainRef.current || isRenamingDivider) return;
+                      handleDividerRowTap(task);
                     }}
                     className="flex flex-col px-3 py-3 rounded-2xl"
                   >
@@ -2732,27 +2794,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       });
                     }
                   }}
-                  onTouchStart={(e) => handleRowTouchStart(e, task.id)}
-                  onTouchMove={(e) => handleRowTouchMove(e, task.id)}
-                  onTouchEnd={(e) => handleRowTouchEnd(e, task.id)}
-                  onTouchCancel={() => {
-                    rowSwipeRef.current = null;
-                    setSwipingRow(null);
-                  }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (justDraggedRef.current || justSwipedRowRef.current || isRenaming) return;
-                    handleTaskRowTap(task.id, hasSubtasks);
-                  }}
-                  style={{
-                    transform:
-                      swipingRow?.taskId === task.id
-                        ? `translateX(${swipingRow.offsetX}px)`
-                        : undefined,
-                    transition:
-                      swipingRow?.taskId === task.id
-                        ? 'none'
-                        : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+                    if (justDraggedRef.current || justSwipedMainRef.current || isRenaming) return;
+                    handleTaskRowTap(task, hasSubtasks, isTaskExpanded);
                   }}
                   className={`flex items-start justify-between gap-3 py-2.5 px-2.5 rounded-2xl transition-colors ${
                     dropPlacement === 'inside'
@@ -2812,6 +2857,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              clearPendingTap();
                               openNoteHalf(task.id);
                             }}
                             className="inline-flex items-center ml-2 text-white/45 active:text-white align-middle p-0.5"
@@ -2819,9 +2865,37 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                             <FileText className="w-4 h-4 inline shrink-0" />
                           </button>
                         )}
+                        {task.attachments && task.attachments.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              clearPendingTap();
+                              openNoteHalf(task.id);
+                            }}
+                            className="inline-flex items-center ml-1.5 text-white/45 active:text-white align-middle p-0.5"
+                          >
+                            <Paperclip className="w-3.5 h-3.5 inline shrink-0" />
+                          </button>
+                        )}
                       </span>
                     )}
                   </div>
+                  {hasSubtasks && isTaskExpanded && !isRenaming && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        clearPendingTap();
+                        toggleExpand(task.id);
+                      }}
+                      aria-label="Collapse subtasks"
+                      className="p-1.5 -mr-1 text-white/30 active:text-white transition-colors shrink-0 self-center"
+                    >
+                      <ChevronUp className="w-4 h-4" strokeWidth={1.75} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Uniform icon-only action toolbar for main task (swipe Right->Left) */}
@@ -3204,41 +3278,50 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         }`}
                       >
                         <div
-                          onClick={() => {
-                            if (justDraggedRef.current || isRenaming || isConfirming) return;
-                            onSelectList(list.id);
-                            setIsListsOpen(false);
-                            setIsListsFullscreen(false);
-                          }}
-                          className={`flex items-center justify-between px-2.5 py-2.5 rounded-2xl transition-colors ${
+                          className={`flex items-center justify-between px-1.5 py-0.5 rounded-2xl transition-colors ${
                             isActive
                               ? 'bg-white/[0.07] text-white'
-                              : 'text-white/60 active:text-white'
+                              : 'text-white/60'
                           }`}
                         >
-                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                          {/* Dedicated spacious Expand/Collapse zone (physically separated from List navigation tap area) */}
+                          <div className="shrink-0 mr-2.5 flex items-center justify-center">
                             {isLocked ? (
-                              <CheckCircle2 className="w-4 h-4 text-white/45 shrink-0 mr-0.5" strokeWidth={1.75} />
+                              <span className="w-11 h-10 flex items-center justify-center shrink-0">
+                                <CheckCircle2 className="w-4 h-4 text-white/45 shrink-0" strokeWidth={1.75} />
+                              </span>
                             ) : hasChildItems ? (
                               <button
                                 type="button"
+                                onPointerDown={(e) => e.stopPropagation()}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   toggleDrawerExpand(list.id);
                                 }}
-                                className="p-0.5 text-white/35 active:text-white shrink-0"
-                                aria-label="Expand list"
+                                className="w-11 h-10 rounded-xl flex items-center justify-center text-white/40 active:text-white active:bg-white/10 transition-colors shrink-0"
+                                aria-label={isListExpanded ? 'Collapse list' : 'Expand list'}
                               >
                                 <ChevronRight
-                                  className={`w-4 h-4 transition-transform duration-200 ${
-                                    isListExpanded ? 'rotate-90 text-white/80' : ''
+                                  className={`w-[18px] h-[18px] transition-transform duration-200 ${
+                                    isListExpanded ? 'rotate-90 text-white/85' : ''
                                   }`}
                                 />
                               </button>
                             ) : (
-                              <span className="w-5 shrink-0" />
+                              <span className="w-11 h-10 shrink-0" />
                             )}
+                          </div>
 
+                          {/* Separate List title tap area (opens list directly without colliding with collapse toggle) */}
+                          <div
+                            onClick={() => {
+                              if (justDraggedRef.current || isRenaming || isConfirming) return;
+                              onSelectList(list.id);
+                              setIsListsOpen(false);
+                              setIsListsFullscreen(false);
+                            }}
+                            className="flex items-center flex-1 min-w-0 py-2.5 pr-1 cursor-pointer active:text-white"
+                          >
                             {isRenaming ? (
                               <input
                                 type="text"
@@ -3275,7 +3358,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           </div>
 
                           {!isRenaming && (
-                            <div className="flex items-center gap-1 shrink-0 ml-2">
+                            <div className="flex items-center gap-1 shrink-0 ml-1.5 pr-1">
                               {isLocked ? (
                                 listRootTasks.length > 0 && (
                                   <span className="text-xs text-white/35 px-1">
@@ -3568,6 +3651,18 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               onChange={handleNoteChange}
             />
           </div>
+
+          {/* Attachments Tray (Links, Images, Audio Recordings) in thumb-friendly bottom zone */}
+          {(isTaskNoteMode || activeList) && (
+            <div className="shrink-0 px-4 pb-1">
+              <AttachmentSection
+                attachments={noteAttachments}
+                compact={false}
+                onAddAttachment={handleAddNoteAttachment}
+                onDeleteAttachment={handleDeleteNoteAttachment}
+              />
+            </div>
+          )}
         </section>
       </div>
     </div>

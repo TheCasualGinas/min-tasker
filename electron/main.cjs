@@ -56,6 +56,53 @@ function atomicWriteIfChanged(filePath, content) {
   }
 }
 
+function sanitizeAttachmentFileName(name) {
+  const base = path.basename(String(name || ''));
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
+  return cleaned || `att-${Date.now()}.bin`;
+}
+
+function guessMimeTypeFromFileName(fileName) {
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.svg') return 'image/svg+xml';
+  if (ext === '.webm') return 'audio/webm';
+  if (ext === '.ogg') return 'audio/ogg';
+  if (ext === '.m4a' || ext === '.mp4') return 'audio/mp4';
+  if (ext === '.mp3') return 'audio/mpeg';
+  if (ext === '.wav') return 'audio/wav';
+  return 'application/octet-stream';
+}
+
+function normalizeAttachmentsForSync(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (!a || typeof a !== 'object') continue;
+    const type = a.type === 'link' || a.type === 'image' || a.type === 'audio' ? a.type : null;
+    if (!type) continue;
+    const att = {
+      id: a.id ? String(a.id) : `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      type,
+      name: typeof a.name === 'string' ? a.name : type === 'link' ? String(a.url || 'Link') : 'Attachment',
+      createdAt: typeof a.createdAt === 'string' && a.createdAt ? a.createdAt : new Date().toISOString(),
+    };
+    if (typeof a.url === 'string' && a.url) att.url = a.url;
+    if (typeof a.fileName === 'string' && a.fileName) att.fileName = a.fileName;
+    if (typeof a.mimeType === 'string' && a.mimeType) att.mimeType = a.mimeType;
+    if (typeof a.durationSec === 'number' && Number.isFinite(a.durationSec) && a.durationSec >= 0) {
+      att.durationSec = a.durationSec;
+    }
+    if (typeof a.dataUrl === 'string' && a.dataUrl) att.dataUrl = a.dataUrl;
+    out.push(att);
+  }
+  return out;
+}
+
 function normalizeTaskForSync(t, listId, index) {
   const id = t && t.id ? String(t.id) : `task-${listId}-${index}-${Math.random().toString(36).slice(2, 6)}`;
   const isDivider = t?.type === 'divider';
@@ -74,6 +121,10 @@ function normalizeTaskForSync(t, listId, index) {
     createdAt: t?.createdAt || new Date().toISOString(),
   };
   if (isDivider) normalized.type = 'divider';
+  if (!isDivider) {
+    const attachments = normalizeAttachmentsForSync(t?.attachments);
+    if (attachments.length > 0) normalized.attachments = attachments;
+  }
   if (typeof t?.originListId === 'string' && t.originListId) normalized.originListId = t.originListId;
   if (typeof t?.originListName === 'string' && t.originListName) normalized.originListName = t.originListName;
   if (Array.isArray(t?.originPath) && t.originPath.length > 0) {
@@ -150,14 +201,20 @@ function loadFolderData(currentDir) {
         const listId = parsed.id ? String(parsed.id) : `list-${baseName}`;
         const listName = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : baseName;
         const description = typeof parsed.description === 'string' ? parsed.description : '';
+        const listAttachments = normalizeAttachmentsForSync(parsed.attachments);
         const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
         const normalizedTasks = rawTasks
           .filter(Boolean)
           .map((t, idx) => normalizeTaskForSync(t, listId, idx));
 
+        const listObj = { id: listId, name: listName, description };
+        if (listAttachments.length > 0) {
+          listObj.attachments = listAttachments;
+        }
+
         listFileMap.set(listId, fileName);
         loadedEntries.push({
-          list: { id: listId, name: listName, description },
+          list: listObj,
           tasks: normalizedTasks,
           mtimeMs: stat.mtimeMs,
           fileName,
@@ -226,10 +283,12 @@ function saveFolderData(currentDir, data) {
       }
 
       const listTasks = tasks.filter((t) => t.listId === list.id);
+      const listAttachments = normalizeAttachmentsForSync(list.attachments);
       const payload = {
         id: list.id,
         name: list.name,
         description: list.description || '',
+        ...(listAttachments.length > 0 ? { attachments: listAttachments } : {}),
         tasks: listTasks,
       };
       const filePath = path.join(currentDir, fileName);
@@ -515,6 +574,15 @@ function createWindow() {
   const isDev = !app.isPackaged && process.env.NODE_ENV === 'development';
   const indexPath = path.join(__dirname, '../dist/index.html');
 
+  // Allow microphone audio recording in Electron renderer
+  mainWindow.webContents.session.setPermissionRequestHandler((_webContents, permission, callback) => {
+    if (permission === 'media' || permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') {
+      callback(true);
+    } else {
+      callback(false);
+    }
+  });
+
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173').catch(() => {
       mainWindow.loadFile(indexPath);
@@ -695,6 +763,75 @@ ipcMain.handle('save-local-data', async (event, data) => {
   const currentDir = getConfiguredDataDir();
   if (!currentDir) return false;
   return saveFolderData(currentDir, data);
+});
+
+// Cross-platform Syncthing-compatible attachments stored under <Vault>/_attachments/
+ipcMain.handle('save-attachment', async (_event, payload) => {
+  try {
+    const currentDir = getConfiguredDataDir();
+    if (!currentDir || !payload?.fileName || typeof payload?.base64 !== 'string') return false;
+    const safeName = sanitizeAttachmentFileName(payload.fileName);
+    const attDir = path.join(currentDir, '_attachments');
+    if (!fs.existsSync(attDir)) {
+      fs.mkdirSync(attDir, { recursive: true });
+    }
+    const targetPath = path.join(attDir, safeName);
+    const tmpPath = `${targetPath}.${process.pid}.tmp`;
+    const buf = Buffer.from(payload.base64, 'base64');
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, targetPath);
+    return true;
+  } catch (err) {
+    console.error('save-attachment error:', err);
+    return false;
+  }
+});
+
+ipcMain.handle('read-attachment', async (_event, fileName) => {
+  try {
+    const currentDir = getConfiguredDataDir();
+    if (!currentDir || !fileName) return null;
+    const safeName = sanitizeAttachmentFileName(fileName);
+    const targetPath = path.join(currentDir, '_attachments', safeName);
+    if (!fs.existsSync(targetPath)) return null;
+    const buf = fs.readFileSync(targetPath);
+    return {
+      base64: buf.toString('base64'),
+      mimeType: guessMimeTypeFromFileName(safeName),
+    };
+  } catch (err) {
+    console.error('read-attachment error:', err);
+    return null;
+  }
+});
+
+ipcMain.handle('delete-attachment', async (_event, fileName) => {
+  try {
+    const currentDir = getConfiguredDataDir();
+    if (!currentDir || !fileName) return false;
+    const safeName = sanitizeAttachmentFileName(fileName);
+    const targetPath = path.join(currentDir, '_attachments', safeName);
+    if (fs.existsSync(targetPath)) {
+      fs.unlinkSync(targetPath);
+    }
+    return true;
+  } catch (err) {
+    console.error('delete-attachment error:', err);
+    return false;
+  }
+});
+
+ipcMain.handle('open-external-url', async (_event, rawUrl) => {
+  try {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    await shell.openExternal(parsed.toString());
+    return true;
+  } catch (err) {
+    console.error('open-external-url error:', err);
+    return false;
+  }
 });
 
 // App version & Auto-Updater IPC

@@ -1,4 +1,4 @@
-import { Task, TaskList } from '../types';
+import { Attachment, Task, TaskList } from '../types';
 
 declare global {
   interface Window {
@@ -28,6 +28,10 @@ declare global {
       updateWidgetState?: (listName: string, taskTitles: string[]) => Promise<void>;
       copyToClipboard?: (text: string) => Promise<void>;
       minimizeApp?: () => Promise<void>;
+      saveAttachment?: (fileName: string, base64: string) => Promise<boolean>;
+      readAttachment?: (fileName: string) => Promise<{ base64: string; mimeType: string } | null>;
+      deleteAttachment?: (fileName: string) => Promise<boolean>;
+      openExternalUrl?: (url: string) => Promise<boolean>;
       getZoomFactor?: () => Promise<number>;
       adjustZoom?: (delta: number) => Promise<number>;
       onZoomChanged?: (callback: (factor: number) => void) => () => void;
@@ -119,6 +123,32 @@ export const INITIAL_TASKS: Task[] = [
   }
 ];
 
+export function normalizeAttachments(raw: any): Attachment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Attachment[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (!a || typeof a !== 'object') continue;
+    const type = a.type === 'link' || a.type === 'image' || a.type === 'audio' ? a.type : null;
+    if (!type) continue;
+    const att: Attachment = {
+      id: a.id ? String(a.id) : `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      type,
+      name: typeof a.name === 'string' ? a.name : type === 'link' ? String(a.url || 'Link') : 'Attachment',
+      createdAt: typeof a.createdAt === 'string' && a.createdAt ? a.createdAt : new Date().toISOString(),
+    };
+    if (typeof a.url === 'string' && a.url) att.url = a.url;
+    if (typeof a.fileName === 'string' && a.fileName) att.fileName = a.fileName;
+    if (typeof a.mimeType === 'string' && a.mimeType) att.mimeType = a.mimeType;
+    if (typeof a.durationSec === 'number' && Number.isFinite(a.durationSec) && a.durationSec >= 0) {
+      att.durationSec = a.durationSec;
+    }
+    if (typeof a.dataUrl === 'string' && a.dataUrl) att.dataUrl = a.dataUrl;
+    out.push(att);
+  }
+  return out;
+}
+
 export function normalizeTask(t: any, defaultListId?: string): Task {
   const id = t?.id ? String(t.id) : `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const validListId = typeof defaultListId === 'string' ? defaultListId : 'list-work';
@@ -139,6 +169,10 @@ export function normalizeTask(t: any, defaultListId?: string): Task {
     createdAt: t?.createdAt || new Date().toISOString(),
   };
   if (isDivider) base.type = 'divider';
+  if (!isDivider) {
+    const attachments = normalizeAttachments(t?.attachments);
+    if (attachments.length > 0) base.attachments = attachments;
+  }
   if (typeof t?.originListId === 'string' && t.originListId) base.originListId = t.originListId;
   if (typeof t?.originListName === 'string' && t.originListName) base.originListName = t.originListName;
   if (Array.isArray(t?.originPath) && t.originPath.length > 0) {
@@ -148,11 +182,14 @@ export function normalizeTask(t: any, defaultListId?: string): Task {
 }
 
 export function normalizeList(l: any): TaskList {
-  return {
+  const list: TaskList = {
     id: l?.id ? String(l.id) : `list-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name: typeof l?.name === 'string' && l.name.trim() ? l.name : 'List',
     description: typeof l?.description === 'string' ? l.description : '',
   };
+  const attachments = normalizeAttachments(l?.attachments);
+  if (attachments.length > 0) list.attachments = attachments;
+  return list;
 }
 
 export function loadTasks(): Task[] {

@@ -447,13 +447,20 @@ export function cloneTaskTreeWithNewIds(task: Task, targetListId: string): Task 
   cloneCounter = (cloneCounter + 1) % 100000;
   const now = Date.now();
   const rand = Math.random().toString(36).slice(2, 6);
-  return {
+  const cloned: Task = {
     ...task,
     id: `task-${now}-${cloneCounter}-${rand}`,
     listId: targetListId,
     createdAt: new Date().toISOString(),
     subtasks: (task.subtasks || []).map((st) => cloneTaskTreeWithNewIds(st, targetListId)),
   };
+  if (Array.isArray(task.attachments) && task.attachments.length > 0) {
+    cloned.attachments = task.attachments.map((att, i) => ({
+      ...att,
+      id: `att-${now}-${cloneCounter}-${i}-${rand}`,
+    }));
+  }
+  return cloned;
 }
 
 /**

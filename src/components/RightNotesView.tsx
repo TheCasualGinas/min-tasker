@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { ArrowLeft, ArrowRight, X } from 'lucide-react';
-import { Task, TaskList } from '../types';
+import { Attachment, Task, TaskList } from '../types';
+import { AttachmentSection } from './AttachmentSection';
+import { createImageAttachmentFromFile } from '../utils/attachments';
 
 interface RightNotesViewProps {
   task: Task | null;
@@ -11,6 +13,10 @@ interface RightNotesViewProps {
   sidePosition?: 'left' | 'right' | 'center';
   onUpdateTaskNotes: (notes: string) => void;
   onUpdateListDescription: (listId: string, description: string) => void;
+  onAddTaskAttachment?: (taskId: string, attachment: Attachment) => void;
+  onDeleteTaskAttachment?: (taskId: string, attachmentId: string) => void;
+  onAddListAttachment?: (listId: string, attachment: Attachment) => void;
+  onDeleteListAttachment?: (listId: string, attachmentId: string) => void;
   onClearSelectedTask?: () => void;
   onSwapToCenter?: () => void;
 }
@@ -24,13 +30,61 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
   sidePosition = 'right',
   onUpdateTaskNotes,
   onUpdateListDescription,
+  onAddTaskAttachment,
+  onDeleteTaskAttachment,
+  onAddListAttachment,
+  onDeleteListAttachment,
   onClearSelectedTask,
   onSwapToCenter,
 }) => {
   const isTaskMode = !!task;
   const currentContent = isTaskMode ? (task?.notes || '') : (activeList?.description || '');
+  const currentAttachments = isTaskMode ? (task?.attachments || []) : (activeList?.attachments || []);
   const targetName = isTaskMode ? (task?.title || '') : (activeList?.name || '');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleAddAttachment = (attachment: Attachment) => {
+    if (isTaskMode && task) {
+      onAddTaskAttachment?.(task.id, attachment);
+    } else if (!isTaskMode && activeList) {
+      onAddListAttachment?.(activeList.id, attachment);
+    }
+  };
+
+  const handleDeleteAttachment = (attachmentId: string) => {
+    if (isTaskMode && task) {
+      onDeleteTaskAttachment?.(task.id, attachmentId);
+    } else if (!isTaskMode && activeList) {
+      onDeleteListAttachment?.(activeList.id, attachmentId);
+    }
+  };
+
+  const handleTextareaPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items || items.length === 0) return;
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length === 0) return;
+    e.preventDefault();
+    const targetTaskId = isTaskMode && task ? task.id : null;
+    const targetListId = !isTaskMode && activeList ? activeList.id : null;
+    for (const file of imageFiles) {
+      try {
+        const att = await createImageAttachmentFromFile(file);
+        if (targetTaskId) {
+          onAddTaskAttachment?.(targetTaskId, att);
+        } else if (targetListId) {
+          onAddListAttachment?.(targetListId, att);
+        }
+      } catch {}
+    }
+  };
 
   const handleContentChange = (newText: string) => {
     if (isTaskMode && task) {
@@ -163,27 +217,36 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
         </div>
       </div>
 
-      {/* Clean Plain Text Editor */}
+      {/* Clean Plain Text Editor + Attachments */}
       <div
-        className={`flex-1 flex flex-col transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        className={`flex-1 min-h-0 flex flex-col transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           hasContext ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1.5 scale-[0.98] pointer-events-none'
         } ${isCenterMode ? 'min-h-[300px]' : 'min-h-[100px]'}`}
       >
         {hasContext && (
-          <textarea
-            ref={textareaRef}
-            value={currentContent}
-            onChange={(e) => handleContentChange(e.target.value)}
-            placeholder={targetName ? `Type note for "${targetName}"...` : 'Type note...'}
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            className={`w-full flex-1 bg-transparent border-none outline-none focus:outline-none resize-none font-sans font-normal text-white/85 placeholder-white/20 whitespace-pre-wrap break-words overflow-y-auto ${
-              isCenterMode
-                ? 'text-base sm:text-lg leading-relaxed p-1'
-                : 'text-xs sm:text-sm leading-relaxed p-0.5'
-            }`}
-          />
+          <>
+            <textarea
+              ref={textareaRef}
+              value={currentContent}
+              onChange={(e) => handleContentChange(e.target.value)}
+              onPaste={handleTextareaPaste}
+              placeholder={targetName ? `Type note for "${targetName}"...` : 'Type note...'}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              className={`w-full flex-1 min-h-[76px] bg-transparent border-none outline-none focus:outline-none resize-none font-sans font-normal text-white/85 placeholder-white/20 whitespace-pre-wrap break-words overflow-y-auto ${
+                isCenterMode
+                  ? 'text-base sm:text-lg leading-relaxed p-1'
+                  : 'text-xs sm:text-sm leading-relaxed p-0.5'
+              }`}
+            />
+            <AttachmentSection
+              attachments={currentAttachments}
+              compact={!isCenterMode}
+              onAddAttachment={handleAddAttachment}
+              onDeleteAttachment={handleDeleteAttachment}
+            />
+          </>
         )}
       </div>
     </div>

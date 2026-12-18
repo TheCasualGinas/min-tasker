@@ -9,6 +9,10 @@ interface MinTaskerNativePlugin {
   useInternalStorage(): Promise<{ dataDir: string }>;
   loadLocalData(): Promise<{ hasData: boolean; dataJson?: string }>;
   saveLocalData(options: { dataJson: string }): Promise<{ ok: boolean }>;
+  saveAttachment(options: { fileName: string; base64: string }): Promise<{ ok: boolean }>;
+  readAttachment(options: { fileName: string }): Promise<{ found: boolean; base64?: string; mimeType?: string }>;
+  deleteAttachment(options: { fileName: string }): Promise<{ ok: boolean }>;
+  openExternalUrl(options: { url: string }): Promise<{ ok: boolean }>;
   getAppVersion(): Promise<{ version: string }>;
   checkForUpdates(): Promise<{ status: string; version?: string; message?: string }>;
   downloadAndInstallUpdate(): Promise<{ status: string; version?: string; message?: string }>;
@@ -110,6 +114,50 @@ export function initNativeBridge(): void {
       }
     },
 
+    saveAttachment: async (fileName: string, base64: string) => {
+      try {
+        const res = await MinTaskerNative.saveAttachment({ fileName, base64 });
+        return Boolean(res?.ok);
+      } catch (err) {
+        console.error('Android saveAttachment error:', err);
+        return false;
+      }
+    },
+
+    readAttachment: async (fileName: string) => {
+      try {
+        const res = await MinTaskerNative.readAttachment({ fileName });
+        if (!res?.found || !res.base64) return null;
+        return {
+          base64: res.base64,
+          mimeType: res.mimeType || 'application/octet-stream',
+        };
+      } catch (err) {
+        console.error('Android readAttachment error:', err);
+        return null;
+      }
+    },
+
+    deleteAttachment: async (fileName: string) => {
+      try {
+        const res = await MinTaskerNative.deleteAttachment({ fileName });
+        return Boolean(res?.ok);
+      } catch (err) {
+        console.error('Android deleteAttachment error:', err);
+        return false;
+      }
+    },
+
+    openExternalUrl: async (url: string) => {
+      try {
+        const res = await MinTaskerNative.openExternalUrl({ url });
+        return Boolean(res?.ok);
+      } catch (err) {
+        console.error('Android openExternalUrl error:', err);
+        return false;
+      }
+    },
+
     onSyncDataUpdated: (callback) => {
       let handle: PluginListenerHandle | null = null;
       let removed = false;
@@ -141,9 +189,9 @@ export function initNativeBridge(): void {
     getAppVersion: async () => {
       try {
         const res = await MinTaskerNative.getAppVersion();
-        return res?.version || '1.0.16';
+        return res?.version || '1.0.17';
       } catch {
-        return '1.0.16';
+        return '1.0.17';
       }
     },
 

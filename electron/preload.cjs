@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openDataDir: () => ipcRenderer.invoke('open-data-dir'),
   loadLocalData: () => ipcRenderer.invoke('load-local-data'),
   saveLocalData: (data) => ipcRenderer.invoke('save-local-data', data),
+  saveAttachment: (fileName, base64) => ipcRenderer.invoke('save-attachment', { fileName, base64 }),
+  readAttachment: (fileName) => ipcRenderer.invoke('read-attachment', fileName),
+  deleteAttachment: (fileName) => ipcRenderer.invoke('delete-attachment', fileName),
+  openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
   onSyncDataUpdated: (callback) => {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on('sync-data-updated', listener);

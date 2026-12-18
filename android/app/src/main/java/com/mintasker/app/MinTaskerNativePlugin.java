@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Base64;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
 import androidx.documentfile.provider.DocumentFile;
@@ -367,6 +368,66 @@ public class MinTaskerNativePlugin extends Plugin {
         return false;
     }
 
+    private static String sanitizeAttachmentFileName(String name) {
+        String s = name == null ? "" : name;
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        s = s.replaceAll("[^a-zA-Z0-9._-]", "_").replaceAll("^\\.+", "");
+        return s.isEmpty() ? ("att-" + System.currentTimeMillis() + ".bin") : s;
+    }
+
+    private static String guessMimeTypeFromFileName(String fileName) {
+        if (fileName == null) return "application/octet-stream";
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".webm")) return "audio/webm";
+        if (lower.endsWith(".ogg")) return "audio/ogg";
+        if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        return "application/octet-stream";
+    }
+
+    private static JSONArray normalizeAttachmentsForSync(JSONArray raw) {
+        JSONArray out = new JSONArray();
+        if (raw == null) return out;
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject a = raw.optJSONObject(i);
+            if (a == null) continue;
+            String type = a.optString("type", "");
+            if (!"link".equals(type) && !"image".equals(type) && !"audio".equals(type)) continue;
+            try {
+                JSONObject att = new JSONObject();
+                String id = a.optString("id", "");
+                if (id.isEmpty()) id = "att-" + System.currentTimeMillis() + "-" + i;
+                att.put("id", id);
+                att.put("type", type);
+                att.put("name", a.optString("name", "link".equals(type) ? a.optString("url", "Link") : "Attachment"));
+                String createdAt = a.optString("createdAt", "");
+                att.put("createdAt", createdAt.isEmpty() ? String.valueOf(System.currentTimeMillis()) : createdAt);
+                String url = a.optString("url", "");
+                if (!url.isEmpty()) att.put("url", url);
+                String fileName = a.optString("fileName", "");
+                if (!fileName.isEmpty()) att.put("fileName", fileName);
+                String mimeType = a.optString("mimeType", "");
+                if (!mimeType.isEmpty()) att.put("mimeType", mimeType);
+                if (a.has("durationSec") && !a.isNull("durationSec")) {
+                    double dur = a.optDouble("durationSec", -1);
+                    if (!Double.isNaN(dur) && !Double.isInfinite(dur) && dur >= 0) {
+                        att.put("durationSec", dur);
+                    }
+                }
+                String dataUrl = a.optString("dataUrl", "");
+                if (!dataUrl.isEmpty()) att.put("dataUrl", dataUrl);
+                out.put(att);
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
     private static JSONObject normalizeTaskForSync(JSONObject t, String listId, int index) {
         JSONObject out = new JSONObject();
         try {
@@ -401,6 +462,12 @@ public class MinTaskerNativePlugin extends Plugin {
 
             if (isDivider) {
                 out.put("type", "divider");
+            }
+            if (!isDivider && t != null) {
+                JSONArray normAtt = normalizeAttachmentsForSync(t.optJSONArray("attachments"));
+                if (normAtt.length() > 0) {
+                    out.put("attachments", normAtt);
+                }
             }
             if (t != null) {
                 String originListId = t.optString("originListId", "");
@@ -623,6 +690,10 @@ public class MinTaskerNativePlugin extends Plugin {
                     listObj.put("id", listId);
                     listObj.put("name", listName);
                     listObj.put("description", description);
+                    JSONArray listAtt = normalizeAttachmentsForSync(parsed.optJSONArray("attachments"));
+                    if (listAtt.length() > 0) {
+                        listObj.put("attachments", listAtt);
+                    }
 
                     List<JSONObject> normalizedTasks = new ArrayList<>();
                     JSONArray rawTasks = parsed.optJSONArray("tasks");
@@ -755,6 +826,10 @@ public class MinTaskerNativePlugin extends Plugin {
                 payload.put("id", listId);
                 payload.put("name", listName);
                 payload.put("description", description);
+                JSONArray listAtt = normalizeAttachmentsForSync(list.optJSONArray("attachments"));
+                if (listAtt.length() > 0) {
+                    payload.put("attachments", listAtt);
+                }
                 payload.put("tasks", listTasks);
                 String formatted = payload.toString(2);
 
@@ -847,6 +922,209 @@ public class MinTaskerNativePlugin extends Plugin {
         });
     }
 
+    // ==================== SYNCTHING-COMPATIBLE ATTACHMENTS (_attachments/) ====================
+
+    private File resolveInternalAttachmentsDir(boolean create) {
+        File dir = new File(getInternalVaultDir(), "_attachments");
+        if (create && !dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private DocumentFile resolveSafAttachmentsDir(boolean create) {
+        DocumentFile vault = resolveSafVaultDir();
+        if (vault == null) return null;
+        DocumentFile existing = vault.findFile("_attachments");
+        if (existing != null && existing.isDirectory()) return existing;
+        if (create) {
+            return vault.createDirectory("_attachments");
+        }
+        return null;
+    }
+
+    private byte[] readStreamBytes(InputStream is) throws IOException {
+        try (InputStream in = new BufferedInputStream(is); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return baos.toByteArray();
+        }
+    }
+
+    @PluginMethod
+    public void saveAttachment(PluginCall call) {
+        String rawName = call.getString("fileName", "");
+        String base64 = call.getString("base64", "");
+        if (rawName == null || rawName.isEmpty() || base64 == null || base64.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        String safeName = sanitizeAttachmentFileName(rawName);
+        ioExecutor.execute(() -> {
+            boolean ok = false;
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                String mode = getVaultMode();
+                if ("internal".equals(mode)) {
+                    File attDir = resolveInternalAttachmentsDir(true);
+                    File target = new File(attDir, safeName);
+                    File tmp = new File(attDir, safeName + ".tmp");
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    if (!tmp.renameTo(target)) {
+                        try (FileOutputStream fos = new FileOutputStream(target)) {
+                            fos.write(bytes);
+                            fos.flush();
+                        }
+                        tmp.delete();
+                    }
+                    ok = true;
+                } else if ("saf".equals(mode)) {
+                    DocumentFile attDir = resolveSafAttachmentsDir(true);
+                    if (attDir != null) {
+                        DocumentFile existing = attDir.findFile(safeName);
+                        if (existing == null || !existing.isFile()) {
+                            // application/octet-stream prevents OEM SAF providers from mangling extensions
+                            existing = attDir.createFile("application/octet-stream", safeName);
+                        }
+                        if (existing != null) {
+                            ContentResolver cr = getContext().getContentResolver();
+                            OutputStream os;
+                            try {
+                                os = cr.openOutputStream(existing.getUri(), "wt");
+                            } catch (Exception e) {
+                                os = cr.openOutputStream(existing.getUri(), "w");
+                            }
+                            if (os != null) {
+                                try (OutputStream out = os) {
+                                    out.write(bytes);
+                                    out.flush();
+                                }
+                                ok = true;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void readAttachment(PluginCall call) {
+        String rawName = call.getString("fileName", "");
+        if (rawName == null || rawName.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("found", false);
+            call.resolve(ret);
+            return;
+        }
+        String safeName = sanitizeAttachmentFileName(rawName);
+        ioExecutor.execute(() -> {
+            JSObject ret = new JSObject();
+            try {
+                byte[] bytes = null;
+                String mode = getVaultMode();
+                if ("internal".equals(mode)) {
+                    File attDir = resolveInternalAttachmentsDir(false);
+                    File target = new File(attDir, safeName);
+                    if (target.exists() && target.isFile()) {
+                        try (FileInputStream fis = new FileInputStream(target)) {
+                            bytes = readStreamBytes(fis);
+                        }
+                    }
+                } else if ("saf".equals(mode)) {
+                    DocumentFile attDir = resolveSafAttachmentsDir(false);
+                    if (attDir != null) {
+                        DocumentFile target = attDir.findFile(safeName);
+                        if (target != null && target.exists() && target.isFile()) {
+                            InputStream is = getContext().getContentResolver().openInputStream(target.getUri());
+                            if (is != null) {
+                                bytes = readStreamBytes(is);
+                            }
+                        }
+                    }
+                }
+                if (bytes != null) {
+                    ret.put("found", true);
+                    ret.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                    ret.put("mimeType", guessMimeTypeFromFileName(safeName));
+                    call.resolve(ret);
+                    return;
+                }
+            } catch (Exception ignored) {}
+            ret.put("found", false);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void deleteAttachment(PluginCall call) {
+        String rawName = call.getString("fileName", "");
+        if (rawName == null || rawName.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        String safeName = sanitizeAttachmentFileName(rawName);
+        ioExecutor.execute(() -> {
+            boolean ok = false;
+            try {
+                String mode = getVaultMode();
+                if ("internal".equals(mode)) {
+                    File target = new File(resolveInternalAttachmentsDir(false), safeName);
+                    if (target.exists()) target.delete();
+                    ok = true;
+                } else if ("saf".equals(mode)) {
+                    DocumentFile attDir = resolveSafAttachmentsDir(false);
+                    if (attDir != null) {
+                        DocumentFile target = attDir.findFile(safeName);
+                        if (target != null && target.exists()) target.delete();
+                        ok = true;
+                    }
+                }
+            } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null) url = "";
+        final String trimmed = url.trim();
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        mainHandler.post(() -> {
+            boolean ok = false;
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                ok = true;
+            } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
     // ==================== APP VERSION & IN-APP APK AUTO-UPDATE ====================
 
     private String getInstalledVersionName() {
@@ -856,7 +1134,7 @@ public class MinTaskerNativePlugin extends Plugin {
                 return info.versionName;
             }
         } catch (Exception ignored) {}
-        return "1.0.5";
+        return "1.0.17";
     }
 
     private static int compareVersions(String remote, String current) {

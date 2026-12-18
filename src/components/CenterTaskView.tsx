@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, Copy, FolderInput, Plus } from 'lucide-react';
+import { Check, Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
 import { saveTaskScrollTop } from '../utils/storage';
 import {
@@ -1193,6 +1193,19 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           <FileText className="w-3 h-3 inline shrink-0" />
                         </span>
                       )}
+                      {st.attachments && st.attachments.length > 0 && (
+                        <span
+                          title={`${st.attachments.length} attachment${st.attachments.length > 1 ? 's' : ''}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectTask(st.id);
+                            window.dispatchEvent(new CustomEvent('mintasker:open-notes'));
+                          }}
+                          className="inline-flex items-center ml-1 text-white/40 hover:text-white transition-colors cursor-pointer align-middle p-0.5 rounded hover:bg-white/10"
+                        >
+                          <Paperclip className="w-3 h-3 inline shrink-0" />
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>
@@ -1882,6 +1895,19 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                             className="inline-flex items-center ml-2 text-white/40 hover:text-white transition-colors cursor-pointer align-middle p-0.5 rounded hover:bg-white/10"
                           >
                             <FileText className={`${isCenterMode ? 'w-4 h-4' : 'w-3 h-3'} inline shrink-0`} />
+                          </span>
+                        )}
+                        {task.attachments && task.attachments.length > 0 && (
+                          <span
+                            title={`${task.attachments.length} attachment${task.attachments.length > 1 ? 's' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectTask(task.id);
+                              window.dispatchEvent(new CustomEvent('mintasker:open-notes'));
+                            }}
+                            className="inline-flex items-center ml-1.5 text-white/40 hover:text-white transition-colors cursor-pointer align-middle p-0.5 rounded hover:bg-white/10"
+                          >
+                            <Paperclip className={`${isCenterMode ? 'w-3.5 h-3.5' : 'w-3 h-3'} inline shrink-0`} />
                           </span>
                         )}
                       </span>

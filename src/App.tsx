@@ -8,7 +8,7 @@ import { RightNotesView } from './components/RightNotesView';
 import { VaultSetupView } from './components/VaultSetupView';
 import { MobileShell } from './components/MobileShell';
 import { MoveTaskModal } from './components/MoveTaskModal';
-import { Task, TaskList, SubTask } from './types';
+import { Attachment, Task, TaskList, SubTask } from './types';
 import {
   loadTasks,
   loadLists,
@@ -30,6 +30,7 @@ import {
   findTaskById,
   findTaskPath,
   findSiblingContext,
+  flattenTasks,
   updateTaskInTree,
   deleteTaskInTree,
   addSubtaskInTree,
@@ -63,7 +64,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.16');
+  const [version, setVersion] = useState<string>('1.0.17');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -1533,6 +1534,100 @@ export const App: React.FC = () => {
     });
   };
 
+  const isAttachmentFileReferencedElsewhere = (
+    fileName: string,
+    excludeAttachmentId: string,
+    allTasksList: Task[],
+    allListsArr: TaskList[]
+  ): boolean => {
+    for (const t of flattenTasks(allTasksList)) {
+      if (t.attachments?.some((a) => a.fileName === fileName && a.id !== excludeAttachmentId)) {
+        return true;
+      }
+    }
+    for (const l of allListsArr) {
+      if (l.attachments?.some((a) => a.fileName === fileName && a.id !== excludeAttachmentId)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const handleAddTaskAttachment = (taskId: string, attachment: Attachment) => {
+    takeSnapshot();
+    recordLastEditedTask(taskId);
+    setTasks((prev) =>
+      updateTaskInTree(prev, taskId, (t) => ({
+        ...t,
+        attachments: [...(t.attachments || []), attachment],
+      }))
+    );
+  };
+
+  const handleDeleteTaskAttachment = (taskId: string, attachmentId: string) => {
+    const task = findTaskById(tasksRef.current, taskId);
+    const targetAtt = task?.attachments?.find((a) => a.id === attachmentId);
+    takeSnapshot();
+    setTasks((prev) =>
+      updateTaskInTree(prev, taskId, (t) => {
+        const remaining = (t.attachments || []).filter((a) => a.id !== attachmentId);
+        if (remaining.length === 0) {
+          const { attachments: _removed, ...rest } = t;
+          return rest;
+        }
+        return { ...t, attachments: remaining };
+      })
+    );
+    if (
+      targetAtt?.fileName &&
+      !isAttachmentFileReferencedElsewhere(
+        targetAtt.fileName,
+        attachmentId,
+        tasksRef.current,
+        listsRef.current
+      )
+    ) {
+      window.electronAPI?.deleteAttachment?.(targetAtt.fileName).catch(() => {});
+    }
+  };
+
+  const handleAddListAttachment = (listId: string, attachment: Attachment) => {
+    takeSnapshot();
+    setLists((prev) =>
+      prev.map((l) =>
+        l.id === listId ? { ...l, attachments: [...(l.attachments || []), attachment] } : l
+      )
+    );
+  };
+
+  const handleDeleteListAttachment = (listId: string, attachmentId: string) => {
+    const list = listsRef.current.find((l) => l.id === listId);
+    const targetAtt = list?.attachments?.find((a) => a.id === attachmentId);
+    takeSnapshot();
+    setLists((prev) =>
+      prev.map((l) => {
+        if (l.id !== listId) return l;
+        const remaining = (l.attachments || []).filter((a) => a.id !== attachmentId);
+        if (remaining.length === 0) {
+          const { attachments: _removed, ...rest } = l;
+          return rest;
+        }
+        return { ...l, attachments: remaining };
+      })
+    );
+    if (
+      targetAtt?.fileName &&
+      !isAttachmentFileReferencedElsewhere(
+        targetAtt.fileName,
+        attachmentId,
+        tasksRef.current,
+        listsRef.current
+      )
+    ) {
+      window.electronAPI?.deleteAttachment?.(targetAtt.fileName).catch(() => {});
+    }
+  };
+
   const handleUpdateNotes = (notes: string) => {
     const now = Date.now();
     if (now - lastNoteSnapshotRef.current > 1200) {
@@ -2017,6 +2112,10 @@ export const App: React.FC = () => {
           onSwapToCenter={onSwap}
           onUpdateTaskNotes={handleUpdateNotes}
           onUpdateListDescription={handleUpdateListDescription}
+          onAddTaskAttachment={handleAddTaskAttachment}
+          onDeleteTaskAttachment={handleDeleteTaskAttachment}
+          onAddListAttachment={handleAddListAttachment}
+          onDeleteListAttachment={handleDeleteListAttachment}
           onClearSelectedTask={() => setSelectedTaskId(null)}
         />
       );
@@ -2115,6 +2214,10 @@ export const App: React.FC = () => {
           onMoveTask={(taskId) => setMovingTaskId(taskId)}
           onUpdateTaskNotes={handleUpdateNotes}
           onUpdateListDescription={handleUpdateListDescription}
+          onAddTaskAttachment={handleAddTaskAttachment}
+          onDeleteTaskAttachment={handleDeleteTaskAttachment}
+          onAddListAttachment={handleAddListAttachment}
+          onDeleteListAttachment={handleDeleteListAttachment}
           currentDataDir={currentDataDir}
           onChooseDataFolder={handleOpenExistingFolder}
           onRefreshData={handleRefreshData}
