@@ -63,7 +63,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.14');
+  const [version, setVersion] = useState<string>('1.0.15');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -2083,6 +2083,7 @@ export const App: React.FC = () => {
           initialNoteSheetMode={initialView.mobileNoteSheetMode}
           initialListsOpen={initialView.mobileListsOpen}
           initialListsFullscreen={initialView.mobileListsFullscreen}
+          initialMobileZoom={initialView.mobileZoom}
           canUndo={past.length > 0}
           copiedTask={copiedTask}
           actionToast={actionToast}

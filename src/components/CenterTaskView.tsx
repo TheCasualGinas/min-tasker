@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, ListTree, Copy, FolderInput, Plus } from 'lucide-react';
+import { Check, Trash2, GripVertical, FileText, ArrowLeft, ArrowRight, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
 import { saveTaskScrollTop } from '../utils/storage';
 import {
@@ -1131,7 +1131,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         st.completed ? 'bg-white border-white text-black' : 'hover:border-white bg-transparent'
                       }`}
                     >
-                      {st.completed && <Check className="w-3 h-3 stroke-[3] animate-check-pop" />}
+                      {st.completed ? (
+                        <Check className="w-3 h-3 stroke-[3] animate-check-pop" />
+                      ) : hasChildren ? (
+                        <span className="w-2 h-2 rounded-full border border-white/25 pointer-events-none" />
+                      ) : null}
                     </button>
                   </div>
 
@@ -1193,17 +1197,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   )}
                 </div>
 
-                {/* Right actions: ListTree indicator on normal, FullView + Grip + Delete on hover */}
+                {/* Right actions: FullView + Copy + Move + Grip + Delete on hover */}
                 <div className="flex items-center justify-end shrink-0 ml-2 min-w-[28px]">
-                  {hasChildren && (
-                    <div
-                      title={`${(st.subtasks || []).length} subtasks`}
-                      className="flex items-center justify-center text-white/35 group-hover/st:hidden transition-opacity"
-                    >
-                      <ListTree className="w-3.5 h-3.5" />
-                    </div>
-                  )}
-
                   <div className="hidden group-hover/st:flex items-center gap-1 transition-opacity">
                     <button
                       type="button"
@@ -1307,11 +1302,13 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 openInlineSubtaskForParent(parentTask.id);
               }}
               style={{ paddingLeft: `${depth * 20 + 8}px` }}
-              className="w-full flex items-center gap-2.5 py-1 pr-2 text-left text-[13px] text-white/25 hover:text-white/65 transition-colors cursor-pointer"
+              aria-label="Add new subtask"
+              title="Add new subtask"
+              className="group/addsub w-full flex items-center gap-2.5 py-2 pr-3 text-white/25 hover:text-white/65 transition-colors cursor-pointer"
             >
-              <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>Add new subtask</span>
+              <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
+              <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
             </button>
           )
         )}
@@ -1809,13 +1806,19 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                             : 'hover:border-white bg-transparent'
                         }`}
                       >
-                        {task.completed && (
+                        {task.completed ? (
                           <Check
                             className={`${
                               isCenterMode ? 'w-4 h-4 stroke-[3]' : 'w-3 h-3 stroke-[2.5]'
                             } animate-check-pop`}
                           />
-                        )}
+                        ) : (task.subtasks || []).length > 0 ? (
+                          <span
+                            className={`${
+                              isCenterMode ? 'w-2.5 h-2.5 sm:w-3 sm:h-3' : 'w-2 h-2'
+                            } rounded-full border border-white/25 pointer-events-none`}
+                          />
+                        ) : null}
                       </button>
                     </div>
 
@@ -1885,22 +1888,12 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     )}
                   </div>
 
-                  {/* Right side: ListTree indicator on normal / FullView + Grip + Delete on hover */}
+                  {/* Right side: FullView + Copy + Move + Grip + Delete on hover */}
                   <div
                     className={`flex items-center justify-end shrink-0 ${
                       isCenterMode ? 'h-7 sm:h-8 min-w-[36px]' : 'h-5 min-w-[28px]'
                     }`}
                   >
-                    {/* Normal state: show ListTree icon if task has subtasks */}
-                    {(task.subtasks || []).length > 0 && (
-                      <div
-                        title={`${task.subtasks.length} subtasks`}
-                        className="flex items-center justify-center text-white/35 group-hover/main:hidden transition-opacity"
-                      >
-                        <ListTree className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
-                      </div>
-                    )}
-
                     {/* Hover state: FullView + Copy + Move + Grip + Delete */}
                     <div className="hidden group-hover/main:flex items-center gap-1 transition-opacity">
                       <button

@@ -5,16 +5,14 @@ import {
   Trash2,
   FileText,
   ArrowLeft,
-  ListTree,
   Search,
   Plus,
+  Minus,
   X,
   Maximize2,
   Minimize2,
-  ChevronDown,
   ChevronRight,
   CornerDownRight,
-  MoreHorizontal,
   Pencil,
   Undo2,
   PanelLeft,
@@ -58,6 +56,7 @@ interface MobileShellProps {
   initialNoteSheetMode?: NoteSheetMode;
   initialListsOpen?: boolean;
   initialListsFullscreen?: boolean;
+  initialMobileZoom?: number;
   canUndo: boolean;
   copiedTask?: Task | null;
   actionToast?: string | null;
@@ -131,6 +130,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   initialNoteSheetMode,
   initialListsOpen,
   initialListsFullscreen,
+  initialMobileZoom,
   canUndo,
   copiedTask = null,
   actionToast = null,
@@ -172,7 +172,51 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.14');
+  const [appVersion, setAppVersion] = useState<string>('1.0.15');
+
+  // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
+  const clampMobileZoom = (val: number) =>
+    Math.round(Math.min(1.35, Math.max(0.75, val)) * 100) / 100;
+  const [mobileZoom, setMobileZoom] = useState<number>(() =>
+    typeof initialMobileZoom === 'number' && !Number.isNaN(initialMobileZoom)
+      ? clampMobileZoom(initialMobileZoom)
+      : 1
+  );
+  const mobileZoomRef = useRef<number>(mobileZoom);
+  mobileZoomRef.current = mobileZoom;
+  const [zoomToastPercent, setZoomToastPercent] = useState<number | null>(null);
+  const zoomToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pinchStateRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+
+  const showMobileZoomToast = (z: number) => {
+    setZoomToastPercent(Math.round(z * 100));
+    if (zoomToastTimerRef.current) clearTimeout(zoomToastTimerRef.current);
+    zoomToastTimerRef.current = setTimeout(() => {
+      setZoomToastPercent(null);
+    }, 900);
+  };
+
+  const applyMobileZoom = (nextZoom: number, showToast = true) => {
+    const clamped = clampMobileZoom(nextZoom);
+    mobileZoomRef.current = clamped;
+    setMobileZoom(clamped);
+    patchViewState({ mobileZoom: clamped });
+    if (showToast) showMobileZoomToast(clamped);
+  };
+
+  useEffect(() => {
+    const rootPx = Math.round(16 * mobileZoom * 100) / 100;
+    document.documentElement.style.fontSize = `${rootPx}px`;
+    return () => {
+      document.documentElement.style.fontSize = '';
+    };
+  }, [mobileZoom]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomToastTimerRef.current) clearTimeout(zoomToastTimerRef.current);
+    };
+  }, []);
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -358,20 +402,38 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     scopeTasks,
   };
 
-  // Touch gesture refs for Left->Right swipe (Lists drawer), Up on blank (List Note), Pull-to-refresh, Row swipe & Note sheet drag
-  const swipeStartRef = useRef<{ x: number; y: number; time: number; startedOnBlank: boolean; atTop: boolean; atBottom: boolean } | null>(null);
-  const drawerSwipeRef = useRef<{ x: number; y: number } | null>(null);
-  const sheetDragStartRef = useRef<{ y: number } | null>(null);
-  const [sheetDragOffset, setSheetDragOffset] = useState(0);
-  const sheetDragOffsetRef = useRef(0);
-  sheetDragOffsetRef.current = sheetDragOffset;
+  // Instant 1:1 live horizontal drag gesture state (zero-delay feedback on Left->Right Lists & Right->Left Note)
+  const swipeStartRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    startedOnBlank: boolean;
+    atTop: boolean;
+    mode: null | 'pull' | 'open-lists' | 'open-note' | 'scroll';
+  } | null>(null);
+  const [listsLiveProgress, setListsLiveProgress] = useState<number | null>(null);
+  const listsLiveProgressRef = useRef<number | null>(null);
+  listsLiveProgressRef.current = listsLiveProgress;
+
+  const [noteLiveProgress, setNoteLiveProgress] = useState<number | null>(null);
+  const noteLiveProgressRef = useRef<number | null>(null);
+  noteLiveProgressRef.current = noteLiveProgress;
+
+  const drawerSwipeRef = useRef<{ x: number; y: number; time: number; locked: null | 'h' | 'v' } | null>(null);
+  const [drawerDragX, setDrawerDragX] = useState(0);
+  const drawerDragXRef = useRef(0);
+  drawerDragXRef.current = drawerDragX;
+
+  const notePanelSwipeRef = useRef<{ x: number; y: number; time: number; locked: null | 'h' | 'v' } | null>(null);
+  const [noteCloseDragX, setNoteCloseDragX] = useState(0);
+  const noteCloseDragXRef = useRef(0);
+  noteCloseDragXRef.current = noteCloseDragX;
   const noteBodyScrollRef = useRef<HTMLDivElement>(null);
-  const noteBodySwipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
 
   // Task/subtask swipe gestures:
   // - Right -> Left opens action toolbar
-  // - Left -> Right (away from left edge > 56px) slices a Divider right below that task/subtask!
-  const rowSwipeRef = useRef<{ taskId: string; x: number; y: number; locked: 'h' | 'slice' | 'v' | null; sliceHaptic?: boolean } | null>(null);
+  // - Left -> Right (away from left edge > 44px) slices a Divider right below that task/subtask!
+  const rowSwipeRef = useRef<{ taskId: string; x: number; y: number; time: number; locked: 'h' | 'slice' | 'v' | null; sliceHaptic?: boolean } | null>(null);
   const [swipingRow, setSwipingRow] = useState<{ taskId: string; offsetX: number } | null>(null);
   const [slicingRow, setSlicingRow] = useState<{ taskId: string; progress: number } | null>(null);
   const justSwipedRowRef = useRef(false);
@@ -921,7 +983,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   const closeNoteSheet = () => {
     setNoteSheetMode('closed');
-    setSheetDragOffset(0);
+    setNoteCloseDragX(0);
+    setNoteLiveProgress(null);
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -951,22 +1014,35 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
   };
 
-  // Row swipe:
-  // - Right -> Left opens task/subtask action toolbar
+  // Row swipe (instant low-threshold lock at 6px, zero delay):
+  // - Right -> Left opens icon action toolbar
   // - Left -> Right (if toolbar open) closes toolbar
-  // - Left -> Right (starting away from left edge > 56px, when toolbar closed) slices a Divider right below that task/subtask!
+  // - Left -> Right (away from left edge > 44px, toolbar closed) slices a Divider right below that row!
+  // Edge swipes (<= 36px from left or right edge) pass straight through to main screen for instant Lists / Note drawers.
   const handleRowTouchStart = (e: React.TouchEvent, taskId: string) => {
     if (e.touches.length !== 1 || dragStateRef.current) return;
     const target = e.target as HTMLElement;
     if (target.closest('input, textarea')) return;
     const t = e.touches[0];
-    rowSwipeRef.current = { taskId, x: t.clientX, y: t.clientY, locked: null, sliceHaptic: false };
+    const vw = window.innerWidth || 390;
+    if (t.clientX <= 36 || t.clientX >= vw - 36) {
+      rowSwipeRef.current = null;
+      return;
+    }
+    rowSwipeRef.current = {
+      taskId,
+      x: t.clientX,
+      y: t.clientY,
+      time: Date.now(),
+      locked: null,
+      sliceHaptic: false,
+    };
   };
 
   const handleRowTouchMove = (e: React.TouchEvent, taskId: string) => {
     const start = rowSwipeRef.current;
     if (!start || start.taskId !== taskId || e.touches.length !== 1) return;
-    if (dragStateRef.current) {
+    if (dragStateRef.current || pinchStateRef.current) {
       rowSwipeRef.current = null;
       setSwipingRow(null);
       setSlicingRow(null);
@@ -976,9 +1052,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
 
-    if (!start.locked && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
-      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    if (!start.locked && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.1) {
         start.locked = 'h';
+        swipeStartRef.current = null;
         if (longPressTimerRef.current) {
           clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = null;
@@ -986,13 +1063,14 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         pendingPressRef.current = null;
       } else if (
         dx > 0 &&
-        Math.abs(dx) > Math.abs(dy) * 1.3 &&
-        start.x > 56 &&
+        Math.abs(dx) > Math.abs(dy) * 1.15 &&
+        start.x > 44 &&
         activeActionTaskId !== taskId &&
         !isLockedCompletedView &&
         Boolean(onInsertDivider)
       ) {
         start.locked = 'slice';
+        swipeStartRef.current = null;
         if (longPressTimerRef.current) {
           clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = null;
@@ -1004,12 +1082,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
 
     if (start.locked === 'h') {
-      const offsetX = Math.max(-44, Math.min(0, dx * 0.55));
+      const offsetX = Math.max(-48, Math.min(0, dx * 0.72));
       setSwipingRow({ taskId, offsetX });
     } else if (start.locked === 'slice') {
-      const progress = Math.max(0, Math.min(1, (dx - 12) / 56));
+      const progress = Math.max(0, Math.min(1, (dx - 6) / 44));
       setSlicingRow({ taskId, progress });
-      if (dx >= 54 && !start.sliceHaptic) {
+      if (dx >= 46 && !start.sliceHaptic) {
         start.sliceHaptic = true;
         if (navigator.vibrate) {
           try {
@@ -1026,6 +1104,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const t = e.changedTouches[0];
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
+    const dt = Math.max(1, Date.now() - start.time);
+    const vx = dx / dt;
     const wasSlice = start.locked === 'slice';
     rowSwipeRef.current = null;
     setSwipingRow(null);
@@ -1033,19 +1113,20 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
     if (dragStateRef.current) return;
 
-    if (wasSlice && dx >= 54 && Math.abs(dx) > Math.abs(dy) * 1.25 && !isLockedCompletedView) {
+    if (wasSlice && dx >= 46 && Math.abs(dx) > Math.abs(dy) * 1.15 && !isLockedCompletedView) {
       e.stopPropagation();
       swipeStartRef.current = null;
       onInsertDivider?.(taskId, 'after');
       justSwipedRowRef.current = true;
       setTimeout(() => {
         justSwipedRowRef.current = false;
-      }, 260);
+      }, 220);
       return;
     }
 
-    if (dx < -34 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    if ((dx < -24 || vx < -0.3) && Math.abs(dx) > Math.abs(dy) * 1.1) {
       e.stopPropagation();
+      swipeStartRef.current = null;
       setActiveActionTaskId(taskId);
       if (navigator.vibrate) {
         try {
@@ -1055,30 +1136,48 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       justSwipedRowRef.current = true;
       setTimeout(() => {
         justSwipedRowRef.current = false;
-      }, 260);
-    } else if (dx > 34 && Math.abs(dx) > Math.abs(dy) * 1.2 && activeActionTaskId === taskId) {
+      }, 220);
+    } else if ((dx > 24 || vx > 0.3) && Math.abs(dx) > Math.abs(dy) * 1.1 && activeActionTaskId === taskId) {
       e.stopPropagation();
       swipeStartRef.current = null;
       setActiveActionTaskId(null);
       justSwipedRowRef.current = true;
       setTimeout(() => {
         justSwipedRowRef.current = false;
-      }, 260);
+      }, 220);
     }
   };
 
-  // Main screen gestures:
-  // - Left -> Right opens Lists drawer
-  // - Swipe Up on blank area (or bottom) opens List's Note sheet
-  // - Pull Down from top triggers Pull-to-Refresh (reloads files & checks for updates)
+  // Main screen gestures (zero-delay 1:1 finger tracking + 2-finger pinch-to-zoom):
+  // - 2-finger pinch: live responsive rem zoom (75% - 135%, zero hidden/clipped info!)
+  // - Left -> Right (left edge <= 44px or blank area): live-drag Lists drawer open from left
+  // - Right -> Left (right edge >= vw - 44px or blank area): live-drag Note panel open from right (no conflict with scroll!)
+  // - Pull Down from top: Pull-to-Refresh (reloads Syncthing files & checks updates)
+  const getDrawerWidthPx = () => Math.min(330, Math.round((window.innerWidth || 390) * 0.82));
+  const getNoteWidthPx = () => Math.min(360, Math.round((window.innerWidth || 390) * 0.86));
+
   const handleMainTouchStart = (e: React.TouchEvent) => {
+    // 2-finger pinch-to-zoom anywhere on mobile
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 15) {
+        pinchStateRef.current = { startDist: dist, startZoom: mobileZoomRef.current };
+        swipeStartRef.current = null;
+        rowSwipeRef.current = null;
+        setListsLiveProgress(null);
+        setNoteLiveProgress(null);
+        if (!isRefreshingRef.current) setPullDistance(0);
+      }
+      return;
+    }
+
     if (e.touches.length !== 1 || dragStateRef.current || isListsOpen || noteSheetMode !== 'closed') return;
     const t = e.touches[0];
     const target = e.target as HTMLElement;
     const container = taskStreamRef.current;
     const atTop = !container || container.scrollTop <= 1;
-    const atBottom =
-      !container || container.scrollTop + container.clientHeight >= container.scrollHeight - 4;
     const startedOnBlank =
       !!target.closest('main') &&
       !target.closest('[data-task-row="true"], button, input, textarea');
@@ -1089,12 +1188,28 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       time: Date.now(),
       startedOnBlank,
       atTop,
-      atBottom,
+      mode: null,
     };
     pullTriggeredHapticRef.current = false;
   };
 
   const handleMainTouchMove = (e: React.TouchEvent) => {
+    // Active 2-finger pinch zoom
+    if (e.touches.length === 2 && pinchStateRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 15) {
+        const nextZoom = clampMobileZoom(pinchStateRef.current.startZoom * (dist / pinchStateRef.current.startDist));
+        if (Math.abs(nextZoom - mobileZoomRef.current) >= 0.01) {
+          mobileZoomRef.current = nextZoom;
+          setMobileZoom(nextZoom);
+          showMobileZoomToast(nextZoom);
+        }
+      }
+      return;
+    }
+
     const start = swipeStartRef.current;
     if (!start || e.touches.length !== 1 || dragStateRef.current || isListsOpen || noteSheetMode !== 'closed') {
       if (pullDistanceRef.current > 0 && !isRefreshingRef.current) setPullDistance(0);
@@ -1106,33 +1221,82 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
     const scrollTop = taskStreamRef.current?.scrollTop ?? 0;
+    const vw = window.innerWidth || 390;
 
-    if (start.atTop && scrollTop <= 1 && dy > 10 && Math.abs(dy) > Math.abs(dx) * 1.25) {
-      if (longPressTimerRef.current) {
-        clearTimeout(longPressTimerRef.current);
-        longPressTimerRef.current = null;
-      }
-      pendingPressRef.current = null;
-
-      const damped = Math.min(82, (dy - 10) * 0.48);
-      setPullDistance(damped);
-      if (damped >= 50 && !pullTriggeredHapticRef.current) {
-        pullTriggeredHapticRef.current = true;
-        if (navigator.vibrate) {
-          try {
-            navigator.vibrate(12);
-          } catch {}
+    if (!start.mode && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+      if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.15 && (start.startedOnBlank || start.x <= 44)) {
+        start.mode = 'open-lists';
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
         }
+        pendingPressRef.current = null;
+      } else if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15 && (start.startedOnBlank || start.x >= vw - 44)) {
+        start.mode = 'open-note';
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        pendingPressRef.current = null;
+      } else if (start.atTop && scrollTop <= 1 && dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        start.mode = 'pull';
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        pendingPressRef.current = null;
+      } else {
+        start.mode = 'scroll';
       }
-    } else if (pullDistanceRef.current > 0) {
-      setPullDistance(0);
+    }
+
+    if (start.mode === 'open-lists') {
+      const progress = Math.max(0, Math.min(1, dx / getDrawerWidthPx()));
+      setListsLiveProgress(progress);
+      return;
+    }
+
+    if (start.mode === 'open-note') {
+      const progress = Math.max(0, Math.min(1, -dx / getNoteWidthPx()));
+      setNoteLiveProgress(progress);
+      return;
+    }
+
+    if (start.mode === 'pull') {
+      if (dy > 8 && scrollTop <= 1) {
+        const damped = Math.min(82, (dy - 8) * 0.48);
+        setPullDistance(damped);
+        if (damped >= 50 && !pullTriggeredHapticRef.current) {
+          pullTriggeredHapticRef.current = true;
+          if (navigator.vibrate) {
+            try {
+              navigator.vibrate(12);
+            } catch {}
+          }
+        }
+      } else if (pullDistanceRef.current > 0) {
+        setPullDistance(0);
+      }
     }
   };
 
   const handleMainTouchEnd = (e: React.TouchEvent) => {
+    if (pinchStateRef.current) {
+      if (e.touches.length < 2) {
+        pinchStateRef.current = null;
+        patchViewState({ mobileZoom: mobileZoomRef.current });
+      }
+      return;
+    }
+
     const start = swipeStartRef.current;
     swipeStartRef.current = null;
     pullTriggeredHapticRef.current = false;
+
+    const liveLists = listsLiveProgressRef.current;
+    const liveNote = noteLiveProgressRef.current;
+    setListsLiveProgress(null);
+    setNoteLiveProgress(null);
 
     if (pullDistanceRef.current > 0) {
       const releasedPull = pullDistanceRef.current;
@@ -1149,119 +1313,90 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
     const t = e.changedTouches[0];
     const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    const dt = Date.now() - start.time;
+    const dt = Math.max(1, Date.now() - start.time);
+    const vx = dx / dt;
 
-    // Left -> Right from left edge (<= 56px) or blank space opens Lists drawer
-    if (
-      dx > 55 &&
-      Math.abs(dx) > Math.abs(dy) * 1.4 &&
-      dt < 650 &&
-      (start.startedOnBlank || start.x <= 56)
-    ) {
-      commitDraftIfAny(false);
-      commitInlineSubtaskIfAny('close');
-      setIsListsOpen(true);
+    if (start.mode === 'open-lists') {
+      if ((liveLists !== null && liveLists >= 0.2) || vx >= 0.3) {
+        commitDraftIfAny(false);
+        commitInlineSubtaskIfAny('close');
+        setIsListsOpen(true);
+      }
       return;
     }
 
-    // Swipe Up anywhere on blank area (or at bottom of list) opens the List's Note
-    if (dy < -45 && Math.abs(dy) > Math.abs(dx) * 1.25 && dt < 750 && (start.startedOnBlank || start.atBottom)) {
-      openNoteHalf(null);
+    if (start.mode === 'open-note') {
+      if ((liveNote !== null && liveNote >= 0.2) || vx <= -0.3) {
+        openNoteHalf(null);
+      }
     }
   };
 
-  // Drawer swipe Right -> Left closes Lists drawer (when not dragging or fullscreen)
+  // Lists Drawer live 1:1 swipe Right -> Left to close (instant response!)
   const handleDrawerTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length !== 1 || dragStateRef.current) return;
-    drawerSwipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    drawerSwipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, time: Date.now(), locked: null };
+    setDrawerDragX(0);
+  };
+
+  const handleDrawerTouchMove = (e: React.TouchEvent) => {
+    const start = drawerSwipeRef.current;
+    if (!start || e.touches.length !== 1 || dragStateRef.current) return;
+    const dx = e.touches[0].clientX - start.x;
+    const dy = e.touches[0].clientY - start.y;
+    if (!start.locked && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+      start.locked = dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15 ? 'h' : 'v';
+    }
+    if (start.locked === 'h') {
+      setDrawerDragX(Math.min(0, dx));
+    }
   };
 
   const handleDrawerTouchEnd = (e: React.TouchEvent) => {
-    if (!drawerSwipeRef.current || e.changedTouches.length !== 1 || dragStateRef.current) {
-      drawerSwipeRef.current = null;
+    const start = drawerSwipeRef.current;
+    drawerSwipeRef.current = null;
+    const dragX = drawerDragXRef.current;
+    setDrawerDragX(0);
+    if (!start || start.locked !== 'h' || e.changedTouches.length !== 1 || dragStateRef.current) {
       return;
     }
-    const dx = e.changedTouches[0].clientX - drawerSwipeRef.current.x;
-    const dy = e.changedTouches[0].clientY - drawerSwipeRef.current.y;
-    drawerSwipeRef.current = null;
-
-    if (!isListsFullscreen && dx < -45 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+    const dt = Math.max(1, Date.now() - start.time);
+    const vx = dragX / dt;
+    if (dragX < -50 || vx < -0.3) {
       setIsListsOpen(false);
+      setIsListsFullscreen(false);
     }
   };
 
-  // Note sheet drag handle: drag up -> full, drag down -> ALWAYS close (even from fullscreen!)
-  const handleSheetDragStart = (e: React.TouchEvent) => {
+  // Right-Side Note Panel live 1:1 swipe Left -> Right to close (works in both peek & fullscreen!)
+  const handleNotePanelTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length !== 1) return;
-    sheetDragStartRef.current = { y: e.touches[0].clientY };
-    setSheetDragOffset(0);
+    notePanelSwipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, time: Date.now(), locked: null };
+    setNoteCloseDragX(0);
   };
 
-  const handleSheetDragMove = (e: React.TouchEvent) => {
-    if (!sheetDragStartRef.current || e.touches.length !== 1) return;
-    const dy = e.touches[0].clientY - sheetDragStartRef.current.y;
-    setSheetDragOffset(dy);
-  };
-
-  const handleSheetDragEnd = () => {
-    if (!sheetDragStartRef.current) return;
-    const dy = sheetDragOffsetRef.current;
-    sheetDragStartRef.current = null;
-    setSheetDragOffset(0);
-
-    if (dy < -55) {
-      setNoteSheetMode('full');
-    } else if (dy > 50) {
-      closeNoteSheet();
-    }
-  };
-
-  // Note sheet body pull-down (when scrolled to top) also closes Note sheet smoothly, including in fullscreen
-  const handleNoteBodyTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
-    const scrollTop = noteBodyScrollRef.current?.scrollTop ?? 0;
-    if (scrollTop <= 1) {
-      noteBodySwipeRef.current = {
-        x: e.touches[0].clientX,
-        y: e.touches[0].clientY,
-        active: false,
-      };
-    } else {
-      noteBodySwipeRef.current = null;
-    }
-  };
-
-  const handleNoteBodyTouchMove = (e: React.TouchEvent) => {
-    const start = noteBodySwipeRef.current;
+  const handleNotePanelTouchMove = (e: React.TouchEvent) => {
+    const start = notePanelSwipeRef.current;
     if (!start || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    const scrollTop = noteBodyScrollRef.current?.scrollTop ?? 0;
-
-    if (!start.active) {
-      if (scrollTop <= 1 && dy > 12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
-        start.active = true;
-      } else if (Math.abs(dy) > 12 || Math.abs(dx) > 12) {
-        noteBodySwipeRef.current = null;
-        return;
-      }
+    const dx = e.touches[0].clientX - start.x;
+    const dy = e.touches[0].clientY - start.y;
+    if (!start.locked && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+      start.locked = dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.15 ? 'h' : 'v';
     }
-
-    if (start.active) {
-      setSheetDragOffset(Math.max(0, dy));
+    if (start.locked === 'h') {
+      setNoteCloseDragX(Math.max(0, dx));
     }
   };
 
-  const handleNoteBodyTouchEnd = () => {
-    const start = noteBodySwipeRef.current;
-    noteBodySwipeRef.current = null;
-    if (!start || !start.active) return;
-
-    const dy = sheetDragOffsetRef.current;
-    setSheetDragOffset(0);
-    if (dy > 55) {
+  const handleNotePanelTouchEnd = (e: React.TouchEvent) => {
+    const start = notePanelSwipeRef.current;
+    notePanelSwipeRef.current = null;
+    const dragX = noteCloseDragXRef.current;
+    setNoteCloseDragX(0);
+    if (!start || start.locked !== 'h' || e.changedTouches.length !== 1) return;
+    const dt = Math.max(1, Date.now() - start.time);
+    const vx = dragX / dt;
+    if (dragX > 50 || vx > 0.3) {
       closeNoteSheet();
     }
   };
@@ -1272,6 +1407,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (taskId !== undefined) {
       onSelectTask(taskId);
     }
+    setNoteCloseDragX(0);
+    setNoteLiveProgress(null);
     setNoteSheetMode('half');
   };
 
@@ -1590,10 +1727,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           }}
                           onBlur={() => handleSaveTaskRename(st.id, true)}
                           onClick={(e) => e.stopPropagation()}
-                          className="bg-transparent text-left text-[10.5px] font-normal text-white/65 placeholder-white/25 tracking-wide leading-tight mb-1 focus:outline-none w-full"
+                          className="bg-transparent text-left text-[0.656rem] font-normal text-white/65 placeholder-white/25 tracking-wide leading-tight mb-1 focus:outline-none w-full"
                         />
                       ) : dividerLabel ? (
-                        <span className="text-left text-[10.5px] font-normal text-white/30 tracking-wide leading-tight mb-1 truncate">
+                        <span className="text-left text-[0.656rem] font-normal text-white/30 tracking-wide leading-tight mb-1 truncate">
                           {dividerLabel}
                         </span>
                       ) : null}
@@ -1602,8 +1739,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   </div>
                   {isActionsOpen && !isRenamingDivider && (
                     <div
-                      className="flex items-center gap-1.5 pb-1.5 animate-app-in"
-                      style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 34}px` }}
+                      className="flex items-center gap-2.5 py-1.5 pb-2 pr-2 animate-app-in flex-wrap"
+                      style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 26}px` }}
                     >
                       <button
                         type="button"
@@ -1611,10 +1748,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           e.stopPropagation();
                           startRenamingDivider(st);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white"
+                        aria-label="Name divider"
+                        className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <Pencil className="w-3 h-3" />
-                        <span>Name</span>
+                        <Pencil className="w-[17px] h-[17px]" strokeWidth={1.75} />
                       </button>
                       {onMoveTask && (
                         <button
@@ -1624,10 +1761,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                             setActiveActionTaskId(null);
                             onMoveTask(st.id);
                           }}
-                          className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white"
+                          aria-label="Move divider"
+                          className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                         >
-                          <FolderInput className="w-3 h-3" />
-                          <span>Move</span>
+                          <FolderInput className="w-[17px] h-[17px]" strokeWidth={1.75} />
                         </button>
                       )}
                       <button
@@ -1637,10 +1774,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onDeleteTask(st.id);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/60 active:text-white"
+                        aria-label="Delete divider"
+                        className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/60 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Delete</span>
+                        <Trash2 className="w-[17px] h-[17px]" strokeWidth={1.75} />
                       </button>
                     </div>
                   )}
@@ -1740,7 +1877,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           st.completed ? 'bg-white border-white text-black' : 'bg-transparent'
                         }`}
                       >
-                        {st.completed && <Check className="w-3 h-3 stroke-[3] animate-check-pop" />}
+                        {st.completed ? (
+                          <Check className="w-3 h-3 stroke-[3] animate-check-pop" />
+                        ) : hasChildren ? (
+                          <span className="w-2 h-2 rounded-full border-[1.25px] border-white/25 pointer-events-none" />
+                        ) : null}
                       </button>
                     </div>
 
@@ -1760,11 +1901,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         onKeyDown={(e) => handleRenameTaskKeyDown(e, st, subtasks, subIndex)}
                         onBlur={() => handleSaveTaskRename(st.id)}
                         onClick={(e) => e.stopPropagation()}
-                        className="bg-transparent border-b border-white text-white text-[15px] leading-6 font-normal focus:outline-none w-full"
+                        className="bg-transparent border-b border-white text-white text-[0.9375rem] leading-6 font-normal focus:outline-none w-full"
                       />
                     ) : (
                       <span
-                        className={`text-[15px] font-normal break-words whitespace-normal leading-6 [word-spacing:0.12em] tracking-[0.018em] ${
+                        className={`text-[0.9375rem] font-normal break-words whitespace-normal leading-6 [word-spacing:0.12em] tracking-[0.018em] ${
                           st.completed ? 'line-through text-white/30' : 'text-white/75'
                         }`}
                       >
@@ -1784,30 +1925,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       </span>
                     )}
                   </div>
-
-                  {/* Right indicators & action trigger */}
-                  <div className="flex items-center gap-1 shrink-0 h-6">
-                    {hasChildren && <ListTree className="w-3.5 h-3.5 text-white/35 mr-0.5" />}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveActionTaskId((prev) => (prev === st.id ? null : st.id));
-                      }}
-                      className={`p-1 rounded-lg transition-colors ${
-                        isActionsOpen ? 'text-white bg-white/10' : 'text-white/25 active:text-white'
-                      }`}
-                    >
-                      <MoreHorizontal className="w-4 h-4" />
-                    </button>
-                  </div>
                 </div>
 
-                {/* Minimal inline action bar for subtask */}
+                {/* Uniform icon-only action toolbar for subtask (swipe Right->Left) */}
                 {isActionsOpen && (
                   <div
-                    className="flex items-center gap-1 py-1.5 pb-2 animate-app-in flex-wrap"
-                    style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 34}px` }}
+                    className="flex items-center justify-between gap-1.5 py-2 pb-2.5 pr-2 animate-app-in flex-wrap"
+                    style={{ paddingLeft: `${Math.min(depth, 3) * 14 + 20}px` }}
                   >
                     <button
                       type="button"
@@ -1816,10 +1940,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         openInlineSubtaskInput(st.id);
                       }}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white active:border-white/40"
+                      aria-label="Add subtask"
+                      className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <CornerDownRight className="w-3 h-3" />
-                      <span>Subtask</span>
+                      <CornerDownRight className="w-[17px] h-[17px]" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -1828,10 +1952,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         openNoteHalf(st.id);
                       }}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white active:border-white/40"
+                      aria-label="Note"
+                      className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <FileText className="w-3 h-3" />
-                      <span>Note</span>
+                      <FileText className="w-[17px] h-[17px]" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -1840,10 +1964,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         onDrillDown(st.id);
                       }}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white active:border-white/40"
+                      aria-label="Open view"
+                      className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <FullViewIcon className="w-3 h-3" />
-                      <span>View</span>
+                      <FullViewIcon className="w-[17px] h-[17px]" />
                     </button>
                     {onCopyTask && (
                       <button
@@ -1853,11 +1977,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onCopyTask(st.id);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white active:border-white/40"
-                        title="Copy"
+                        aria-label="Copy"
+                        className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <Copy className="w-3 h-3" />
-                        <span>Copy</span>
+                        <Copy className="w-[17px] h-[17px]" strokeWidth={1.75} />
                       </button>
                     )}
                     {onMoveTask && (
@@ -1868,11 +1991,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onMoveTask(st.id);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/15 text-[11px] text-white/70 active:text-white active:border-white/40"
-                        title="Move to..."
+                        aria-label="Move"
+                        className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <FolderInput className="w-3 h-3" />
-                        <span>Move</span>
+                        <FolderInput className="w-[17px] h-[17px]" strokeWidth={1.75} />
                       </button>
                     )}
                     <button
@@ -1885,10 +2007,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setRenameTaskValue(st.title);
                         setActiveActionTaskId(null);
                       }}
-                      className="p-1.5 rounded-full border border-white/15 text-white/60 active:text-white"
-                      title="Rename"
+                      aria-label="Rename"
+                      className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <Pencil className="w-3 h-3" />
+                      <Pencil className="w-[17px] h-[17px]" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -1897,10 +2019,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         onDeleteTask(st.id);
                       }}
-                      className="p-1.5 rounded-full border border-white/15 text-white/50 active:text-white"
-                      title="Delete"
+                      aria-label="Delete"
+                      className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/60 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      <Trash2 className="w-[17px] h-[17px]" strokeWidth={1.75} />
                     </button>
                   </div>
                 )}
@@ -1991,7 +2113,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   commitInlineSubtaskIfAny('close');
                 }}
                 placeholder="New subtask..."
-                className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[15px] leading-6 py-0.5 focus:outline-none tracking-[0.018em]"
+                className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[0.9375rem] leading-6 py-0.5 focus:outline-none tracking-[0.018em]"
               />
               <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
                 Add
@@ -2018,11 +2140,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   openInlineSubtaskInput(parentTask.id);
                 }}
                 style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
-                className="w-full flex items-center gap-2 py-1.5 pr-2 text-left text-[13px] text-white/30 active:text-white/75 transition-colors"
+                aria-label="Add new subtask"
+                className="w-full flex items-center gap-2.5 py-2 pr-3 text-white/30 active:text-white/75 transition-colors"
               >
-                <LShapeIcon className="w-3.5 h-3.5 text-white/25 shrink-0" />
-                <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>Add new subtask</span>
+                <div className="flex-1 h-[1px] bg-white/12" />
+                <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                <div className="flex-1 h-[1px] bg-white/12" />
               </button>
             )
           )}
@@ -2063,7 +2186,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       onTouchEnd={handleMainTouchEnd}
       onTouchCancel={() => {
         swipeStartRef.current = null;
+        pinchStateRef.current = null;
         pullTriggeredHapticRef.current = false;
+        setListsLiveProgress(null);
+        setNoteLiveProgress(null);
         if (!isRefreshingRef.current) setPullDistance(0);
       }}
       className="w-full h-[100dvh] bg-black text-[#D4D4D4] flex flex-col overflow-hidden relative font-sans select-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
@@ -2285,7 +2411,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             setActiveActionTaskId(null);
             if (selectedTaskId) onSelectTask(null);
           }}
-          className="flex-1 overflow-y-auto px-3.5"
+          className="flex-1 overflow-y-auto px-3.5 touch-pan-y"
           style={{
             transform:
               isRefreshing
@@ -2404,27 +2530,27 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         }}
                         onBlur={() => handleSaveTaskRename(task.id, true)}
                         onClick={(e) => e.stopPropagation()}
-                        className="bg-transparent text-left text-[11px] font-normal text-white/65 placeholder-white/25 tracking-wide leading-tight mb-1.5 focus:outline-none w-full"
+                        className="bg-transparent text-left text-[0.6875rem] font-normal text-white/65 placeholder-white/25 tracking-wide leading-tight mb-1.5 focus:outline-none w-full"
                       />
                     ) : dividerLabel ? (
-                      <span className="text-left text-[11px] font-normal text-white/35 tracking-wide leading-tight mb-1.5 truncate">
+                      <span className="text-left text-[0.6875rem] font-normal text-white/35 tracking-wide leading-tight mb-1.5 truncate">
                         {dividerLabel}
                       </span>
                     ) : null}
                     <div className="w-full h-[1px] bg-white/30" />
                   </div>
                   {isActionsOpen && !isRenamingDivider && (
-                    <div className="flex items-center gap-1.5 px-3 pb-2 animate-app-in">
+                    <div className="flex items-center gap-2.5 px-3 pb-2.5 animate-app-in flex-wrap">
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           startRenamingDivider(task);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white"
+                        aria-label="Name divider"
+                        className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Name</span>
+                        <Pencil className="w-[17px] h-[17px]" strokeWidth={1.75} />
                       </button>
                       {onMoveTask && (
                         <button
@@ -2434,10 +2560,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                             setActiveActionTaskId(null);
                             onMoveTask(task.id);
                           }}
-                          className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white"
+                          aria-label="Move divider"
+                          className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                         >
-                          <FolderInput className="w-3.5 h-3.5" />
-                          <span>Move</span>
+                          <FolderInput className="w-[17px] h-[17px]" strokeWidth={1.75} />
                         </button>
                       )}
                       <button
@@ -2447,10 +2573,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onDeleteTask(task.id);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/60 active:text-white"
+                        aria-label="Delete divider"
+                        className="w-9 h-9 rounded-full border border-white/20 flex items-center justify-center text-white/60 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
+                        <Trash2 className="w-[17px] h-[17px]" strokeWidth={1.75} />
                       </button>
                     </div>
                   )}
@@ -2536,7 +2662,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           task.completed ? 'bg-white border-white text-black' : 'bg-transparent'
                         }`}
                       >
-                        {task.completed && <Check className="w-3.5 h-3.5 stroke-[3] animate-check-pop" />}
+                        {task.completed ? (
+                          <Check className="w-3.5 h-3.5 stroke-[3] animate-check-pop" />
+                        ) : hasSubtasks ? (
+                          <span className="w-2.5 h-2.5 rounded-full border-[1.5px] border-white/25 pointer-events-none" />
+                        ) : null}
                       </button>
                     </div>
 
@@ -2557,11 +2687,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         onKeyDown={(e) => handleRenameTaskKeyDown(e, task, scopeTasks, taskIndex)}
                         onBlur={() => handleSaveTaskRename(task.id)}
                         onClick={(e) => e.stopPropagation()}
-                        className="bg-transparent border-b border-white text-white text-[17px] leading-7 font-normal focus:outline-none w-full"
+                        className="bg-transparent border-b border-white text-white text-[1.0625rem] leading-7 font-normal focus:outline-none w-full"
                       />
                     ) : (
                       <span
-                        className={`text-[17px] leading-7 font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal ${
+                        className={`text-[1.0625rem] leading-7 font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal ${
                           task.completed ? 'line-through text-white/30' : 'text-white/85'
                         }`}
                       >
@@ -2581,28 +2711,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       </span>
                     )}
                   </div>
-
-                  {/* Right indicators & action trigger */}
-                  <div className="flex items-center gap-1 shrink-0 h-7">
-                    {hasSubtasks && <ListTree className="w-4 h-4 text-white/35 mr-0.5" />}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveActionTaskId((prev) => (prev === task.id ? null : task.id));
-                      }}
-                      className={`p-1 rounded-lg transition-colors ${
-                        isActionsOpen ? 'text-white bg-white/10' : 'text-white/25 active:text-white'
-                      }`}
-                    >
-                      <MoreHorizontal className="w-4 h-4" />
-                    </button>
-                  </div>
                 </div>
 
-                {/* Inline minimal action strip for main task */}
+                {/* Uniform icon-only action toolbar for main task (swipe Right->Left) */}
                 {isActionsOpen && (
-                  <div className="flex items-center gap-1.5 pl-12 pr-2 pb-2 animate-app-in flex-wrap">
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-2 pb-2.5 animate-app-in flex-wrap">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -2610,10 +2723,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         openInlineSubtaskInput(task.id);
                       }}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white active:border-white/50"
+                      aria-label="Add subtask"
+                      className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <CornerDownRight className="w-3.5 h-3.5" />
-                      <span>Subtask</span>
+                      <CornerDownRight className="w-[18px] h-[18px]" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -2622,10 +2735,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         openNoteHalf(task.id);
                       }}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white active:border-white/50"
+                      aria-label="Note"
+                      className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>Note</span>
+                      <FileText className="w-[18px] h-[18px]" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -2634,10 +2747,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         onDrillDown(task.id);
                       }}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white active:border-white/50"
+                      aria-label="Open view"
+                      className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <FullViewIcon className="w-3.5 h-3.5" />
-                      <span>View</span>
+                      <FullViewIcon className="w-[18px] h-[18px]" />
                     </button>
                     {onCopyTask && (
                       <button
@@ -2647,11 +2760,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onCopyTask(task.id);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white active:border-white/50"
-                        title="Copy"
+                        aria-label="Copy"
+                        className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copy</span>
+                        <Copy className="w-[18px] h-[18px]" strokeWidth={1.75} />
                       </button>
                     )}
                     {onMoveTask && (
@@ -2662,11 +2774,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           setActiveActionTaskId(null);
                           onMoveTask(task.id);
                         }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/20 text-xs text-white/75 active:text-white active:border-white/50"
-                        title="Move to..."
+                        aria-label="Move"
+                        className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                       >
-                        <FolderInput className="w-3.5 h-3.5" />
-                        <span>Move</span>
+                        <FolderInput className="w-[18px] h-[18px]" strokeWidth={1.75} />
                       </button>
                     )}
                     <button
@@ -2679,10 +2790,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setRenameTaskValue(task.title);
                         setActiveActionTaskId(null);
                       }}
-                      className="p-1.5 rounded-full border border-white/20 text-white/60 active:text-white"
-                      title="Rename"
+                      aria-label="Rename"
+                      className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <Pencil className="w-3.5 h-3.5" />
+                      <Pencil className="w-[18px] h-[18px]" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -2691,10 +2802,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         setActiveActionTaskId(null);
                         onDeleteTask(task.id);
                       }}
-                      className="p-1.5 rounded-full border border-white/20 text-white/50 active:text-white"
-                      title="Delete"
+                      aria-label="Delete"
+                      className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/60 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-[18px] h-[18px]" strokeWidth={1.75} />
                     </button>
                   </div>
                 )}
@@ -2771,8 +2882,15 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           </div>
         )}
 
+        {/* Transient Mobile Zoom indicator (2-finger pinch or drawer +/-) */}
+        {zoomToastPercent !== null && (
+          <div className="pointer-events-none self-center mb-0.5 px-3 py-1 rounded-full bg-black border border-white/25 text-xs text-white/80 tracking-wider animate-app-in">
+            {zoomToastPercent}%
+          </div>
+        )}
+
         {/* Subtle transient action toast */}
-        {actionToast && (
+        {actionToast && zoomToastPercent === null && (
           <div className="pointer-events-none self-center mb-0.5 px-3 py-1 rounded-full bg-black border border-white/25 text-xs text-white/80 animate-app-in">
             {actionToast}
           </div>
@@ -2802,30 +2920,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           </div>
         )}
 
-        {/* Subtle drag/tap peek handle to slide up Note sheet */}
-        <button
-          type="button"
-          onClick={() => openNoteHalf(null)}
-          onTouchStart={(e) => {
-            if (e.touches.length === 1) {
-              sheetDragStartRef.current = { y: e.touches[0].clientY };
-            }
-          }}
-          onTouchEnd={(e) => {
-            if (sheetDragStartRef.current && e.changedTouches.length === 1) {
-              const dy = e.changedTouches[0].clientY - sheetDragStartRef.current.y;
-              sheetDragStartRef.current = null;
-              if (dy < -25) {
-                openNoteHalf(null);
-              }
-            }
-          }}
-          className="w-full flex flex-col items-center justify-center py-1 group"
-          aria-label="Open Note"
-        >
-          <div className="w-9 h-1 rounded-full bg-white/20 group-active:bg-white/50 transition-colors" />
-        </button>
-
         {/* Auto-saving bottom input pill (hidden in locked Completed archive root view) */}
         {!isLockedCompletedView && (
         <form
@@ -2833,7 +2927,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             e.preventDefault();
             commitDraftIfAny(false, true);
           }}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-full border border-white/25 focus-within:border-white/55 bg-black transition-colors"
+          className="flex items-center gap-2 px-4 py-2.5 mt-1 rounded-full border border-white/25 focus-within:border-white/55 bg-black transition-colors"
         >
           <input
             ref={draftInputRef}
@@ -2856,7 +2950,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               commitDraftIfAny(false, false);
             }}
             placeholder={isDrilledDown ? 'Add new subtask' : 'Add new task'}
-            className="flex-1 bg-transparent border-none text-white placeholder-white/35 text-[15px] font-normal focus:outline-none tracking-[0.018em] [word-spacing:0.12em]"
+            className="flex-1 bg-transparent border-none text-white placeholder-white/35 text-[0.9375rem] font-normal focus:outline-none tracking-[0.018em] [word-spacing:0.12em]"
           />
           <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
             Add
@@ -2876,11 +2970,23 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         )}
       </div>
 
-      {/* LEFT SWIPE DRAWER: Expandable Tree Lists + Fullscreen Toggle + Long-Press Reorder */}
+      {/* LEFT SWIPE DRAWER: Bottom-Aligned Thumb-Friendly Expandable Lists + Live 1:1 Tracking + Mobile Zoom */}
       <div
-        className={`fixed inset-0 z-40 transition-opacity duration-300 ${
-          isListsOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        className={`fixed inset-0 z-40 ${
+          listsLiveProgress !== null || drawerDragX !== 0
+            ? ''
+            : 'transition-opacity duration-200 ease-out'
+        } ${
+          isListsOpen || listsLiveProgress !== null ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
+        style={{
+          opacity:
+            listsLiveProgress !== null
+              ? listsLiveProgress
+              : isListsOpen
+              ? Math.max(0, 1 + drawerDragX / Math.max(1, getDrawerWidthPx()))
+              : 0,
+        }}
       >
         {/* Dimmed backdrop */}
         <div
@@ -2891,18 +2997,35 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           className="absolute inset-0 bg-black/70"
         />
 
-        {/* Slide-in Drawer / Fullscreen Lists Panel */}
+        {/* Slide-in Drawer / Fullscreen Lists Panel (1:1 live drag!) */}
         <aside
           onTouchStart={handleDrawerTouchStart}
+          onTouchMove={handleDrawerTouchMove}
           onTouchEnd={handleDrawerTouchEnd}
-          className={`absolute top-0 left-0 bottom-0 bg-black flex flex-col pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] px-4 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          onTouchCancel={() => {
+            drawerSwipeRef.current = null;
+            setDrawerDragX(0);
+          }}
+          className={`absolute top-0 left-0 bottom-0 bg-black flex flex-col pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] px-4 touch-pan-y ${
+            listsLiveProgress !== null || drawerDragX !== 0
+              ? ''
+              : 'transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]'
+          } ${
             isListsFullscreen
               ? 'w-full max-w-none border-r-0'
               : 'w-[82vw] max-w-[330px] border-r border-white/25'
-          } ${isListsOpen ? 'translate-x-0' : '-translate-x-full'}`}
+          }`}
+          style={{
+            transform:
+              listsLiveProgress !== null
+                ? `translate3d(${-(1 - listsLiveProgress) * 100}%, 0, 0)`
+                : isListsOpen
+                ? `translate3d(${drawerDragX}px, 0, 0)`
+                : 'translate3d(-100%, 0, 0)',
+          }}
         >
           {/* Drawer Header with Fullscreen Toggle */}
-          <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/10">
+          <div className="flex items-center justify-between pb-3 mb-2 border-b border-white/10 shrink-0">
             <span className="text-lg font-normal text-white tracking-tight">Lists</span>
             <div className="flex items-center gap-1">
               <button
@@ -2930,32 +3053,9 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             </div>
           </div>
 
-          {/* Search box */}
-          <div className="relative mb-3 shrink-0">
-            <Search className="w-3.5 h-3.5 text-white/35 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search..."
-              className="w-full bg-black border border-white/20 focus:border-white/50 rounded-full pl-9 pr-7 py-1.5 text-sm text-white placeholder-white/30 focus:outline-none"
-            />
-            {isSearching && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-white/40 active:text-white"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Scrollable Expandable Lists Tree (Long-press any List to reorder!) */}
-          <div ref={listsScrollRef} className="flex-1 overflow-y-auto px-2 -mx-2 py-1.5 space-y-1">
+          {/* Scrollable Expandable Lists Tree — Bottom-aligned (mt-auto) for effortless one-handed thumb access! */}
+          <div ref={listsScrollRef} className="flex-1 overflow-y-auto px-2 -mx-2 py-2 flex flex-col">
+            <div className="mt-auto space-y-1">
             {isSearching ? (
               searchResults.length === 0 ? (
                 <div className="text-white/25 text-xs text-center py-6">No matches</div>
@@ -3087,7 +3187,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                                 className="bg-transparent border-b border-white text-white text-sm focus:outline-none flex-1 mr-2"
                               />
                             ) : (
-                              <span className="text-[15px] font-normal truncate flex-1">
+                              <span className="text-[0.9375rem] font-normal truncate flex-1">
                                 {list.name}
                               </span>
                             )}
@@ -3197,19 +3297,72 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 )}
               </>
             )}
+            </div>
           </div>
 
-          {/* Drawer Footer: Version / Auto-Update (bottom-left) + Single Data Folder Picker icon (bottom-right) */}
-          <div className="pt-3 mt-3 border-t border-white/10 flex items-center justify-between gap-2 text-white/35">
+          {/* Search bar positioned in lower thumb zone right above footer */}
+          <div className="relative mt-2.5 mb-2 shrink-0">
+            <Search className="w-3.5 h-3.5 text-white/35 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search..."
+              className="w-full bg-black border border-white/20 focus:border-white/50 rounded-full pl-9 pr-7 py-1.5 text-sm text-white placeholder-white/30 focus:outline-none"
+            />
+            {isSearching && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-white/40 active:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Drawer Footer: Version/Update + Compact Zoom (- 100% +) + Folder Picker */}
+          <div className="pt-2.5 mt-1 border-t border-white/10 flex items-center justify-between gap-2 text-white/35 shrink-0">
             <button
               type="button"
               onClick={handleVersionOrUpdateAction}
-              className={`font-sans font-normal text-xs tracking-wide text-left truncate transition-colors ${
+              className={`font-sans font-normal text-xs tracking-wide text-left truncate min-w-0 flex-1 transition-colors ${
                 hasPendingUpdate ? 'text-white/90 active:text-white' : 'text-white/40 active:text-white'
               }`}
             >
               {versionLabel}
             </button>
+
+            <div className="flex items-center gap-0.5 rounded-full border border-white/15 px-1 py-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => applyMobileZoom(mobileZoom - 0.05)}
+                aria-label="Zoom out"
+                className="p-1 text-white/45 active:text-white transition-colors"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => applyMobileZoom(1)}
+                aria-label="Reset zoom"
+                className="px-1 text-[0.6875rem] tabular-nums text-white/55 active:text-white transition-colors"
+              >
+                {Math.round(mobileZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => applyMobileZoom(mobileZoom + 0.05)}
+                aria-label="Zoom in"
+                className="p-1 text-white/45 active:text-white transition-colors"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={async () => {
@@ -3225,43 +3378,60 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         </aside>
       </div>
 
-      {/* BOTTOM SLIDE-UP NOTE SHEET (Half-Open Peek ~62% -> Expandable to Fullscreen) */}
+      {/* RIGHT SLIDE-IN NOTE PANEL (Swipe Right->Left from right edge/blank to open, Left->Right anywhere to close!) */}
       <div
-        className={`fixed inset-0 z-50 transition-opacity duration-300 ${
-          noteSheetMode !== 'closed' ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        className={`fixed inset-0 z-50 ${
+          noteLiveProgress !== null || noteCloseDragX !== 0
+            ? ''
+            : 'transition-opacity duration-200 ease-out'
+        } ${
+          noteSheetMode !== 'closed' || noteLiveProgress !== null
+            ? 'pointer-events-auto'
+            : 'pointer-events-none'
         }`}
+        style={{
+          opacity:
+            noteLiveProgress !== null
+              ? noteLiveProgress
+              : noteSheetMode !== 'closed'
+              ? Math.max(0, 1 - noteCloseDragX / Math.max(1, getNoteWidthPx()))
+              : 0,
+        }}
       >
         <div
           onClick={closeNoteSheet}
-          className="absolute inset-0 bg-black/55"
+          className="absolute inset-0 bg-black/65"
         />
 
         <section
-          className={`absolute left-0 right-0 bottom-0 bg-black flex flex-col overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          onTouchStart={handleNotePanelTouchStart}
+          onTouchMove={handleNotePanelTouchMove}
+          onTouchEnd={handleNotePanelTouchEnd}
+          onTouchCancel={() => {
+            notePanelSwipeRef.current = null;
+            setNoteCloseDragX(0);
+          }}
+          className={`absolute top-0 right-0 bottom-0 bg-black flex flex-col overflow-hidden pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] touch-pan-y ${
+            noteLiveProgress !== null || noteCloseDragX !== 0
+              ? ''
+              : 'transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]'
+          } ${
             noteSheetMode === 'full'
-              ? 'h-[100dvh] rounded-none border-t border-transparent pt-[env(safe-area-inset-top)]'
-              : 'h-[62dvh] rounded-t-[32px] border-t border-white/35'
-          } ${noteSheetMode === 'closed' ? 'translate-y-full' : 'translate-y-0'}`}
+              ? 'w-full max-w-none border-l-0'
+              : 'w-[86vw] max-w-[360px] border-l border-white/25'
+          }`}
           style={{
             transform:
-              noteSheetMode !== 'closed' && sheetDragOffset !== 0
-                ? `translateY(${Math.max(-60, sheetDragOffset)}px)`
-                : undefined,
-            transition: sheetDragOffset !== 0 ? 'none' : undefined,
+              noteLiveProgress !== null
+                ? `translate3d(${(1 - noteLiveProgress) * 100}%, 0, 0)`
+                : noteSheetMode !== 'closed'
+                ? `translate3d(${noteCloseDragX}px, 0, 0)`
+                : 'translate3d(100%, 0, 0)',
           }}
         >
-          {/* Draggable Sheet Top Handle & Header */}
-          <div
-            onTouchStart={handleSheetDragStart}
-            onTouchMove={handleSheetDragMove}
-            onTouchEnd={handleSheetDragEnd}
-            className="shrink-0 px-5 pt-2.5 pb-3 border-b border-white/10 touch-none"
-          >
-            <div className="flex justify-center pb-2.5">
-              <div className="w-10 h-1 rounded-full bg-white/25" />
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
+          {/* Side Panel Header */}
+          <div className="shrink-0 px-4 pb-3 border-b border-white/10">
+            <div className="flex items-center justify-between gap-2 min-h-[34px]">
               <div className="flex items-center gap-1.5 min-w-0 text-sm">
                 <button
                   type="button"
@@ -3290,7 +3460,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
@@ -3311,29 +3481,22 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   aria-label="Close note"
                   className="p-1.5 text-white/45 active:text-white transition-colors"
                 >
-                  <ChevronDown className="w-4 h-4" />
+                  <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Live Markdown Editor Body — tapping anywhere focuses keyboard; pulling down from top closes Note (even in fullscreen) */}
+          {/* Live Markdown Editor Body — tapping anywhere focuses keyboard; swipe Left->Right closes Note smoothly */}
           <div
             ref={noteBodyScrollRef}
-            onTouchStart={handleNoteBodyTouchStart}
-            onTouchMove={handleNoteBodyTouchMove}
-            onTouchEnd={handleNoteBodyTouchEnd}
-            onTouchCancel={() => {
-              noteBodySwipeRef.current = null;
-              setSheetDragOffset(0);
-            }}
             onClick={(e) => {
               const target = e.target as HTMLElement;
               if (!target.closest('button, textarea, [data-md-line="true"]')) {
                 noteEditorRef.current?.focusEnd();
               }
             }}
-            className="flex-1 overflow-y-auto flex flex-col px-5 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] cursor-text"
+            className="flex-1 overflow-y-auto flex flex-col px-4 py-4 cursor-text"
           >
             <ObsidianEditor
               ref={noteEditorRef}

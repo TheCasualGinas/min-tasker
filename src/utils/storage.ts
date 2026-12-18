@@ -54,6 +54,7 @@ export interface PersistedViewState {
   mobileNoteSheetMode?: 'closed' | 'half' | 'full';
   mobileListsOpen?: boolean;
   mobileListsFullscreen?: boolean;
+  mobileZoom?: number;
 }
 
 export function loadViewState(): PersistedViewState {
