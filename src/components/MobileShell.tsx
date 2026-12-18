@@ -12,7 +12,6 @@ import {
   Maximize2,
   Minimize2,
   ChevronRight,
-  ChevronUp,
   CornerDownRight,
   Pencil,
   Undo2,
@@ -183,7 +182,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.17');
+  const [appVersion, setAppVersion] = useState<string>('1.0.18');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -1155,10 +1154,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   };
 
   // Multi-tap state machine on any task/subtask row:
-  // - Single tap: if has subtasks & collapsed -> expand; else (no subtasks OR already expanded) -> inline rename!
-  // - Quick double tap: toggle uniform icon action toolbar!
+  // - Single tap: expand/collapse subtasks (no accidental rename!)
+  // - Quick double tap: toggle uniform icon action toolbar (includes Rename)!
   // - Quick triple tap: insert Divider line right below (instant 0ms on 3rd tap)!
-  const handleTaskRowTap = (task: Task, hasChildren: boolean, isExpanded: boolean) => {
+  const handleTaskRowTap = (task: Task, hasChildren: boolean) => {
     const key = `row:${task.id}`;
     const prev = tapStateRef.current;
     let nextCount = 1;
@@ -1208,17 +1207,15 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       if (activeActionTaskId) {
         setActiveActionTaskId(null);
       }
-      if (hasChildren && !isExpanded) {
-        setExpandedTaskIds((prevSet) => new Set(prevSet).add(task.id));
-      } else {
-        startRenamingTaskAtEnd(task);
+      if (hasChildren) {
+        toggleExpand(task.id);
       }
     }, 230);
     tapStateRef.current = { targetKey: key, count: 1, timer };
   };
 
   // Multi-tap state machine on Divider lines:
-  // - Single tap: close toolbar if open, else rename divider label
+  // - Single tap: close toolbar if open (no accidental rename)
   // - Quick double tap: toggle divider toolbar (Rename / Move / Delete)
   // - Quick triple tap: insert another divider right below
   const handleDividerRowTap = (divider: Task) => {
@@ -1261,14 +1258,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       return;
     }
 
-    const wasActionOpenOnThis = activeActionTaskId === divider.id;
     const timer = setTimeout(() => {
       tapStateRef.current = null;
-      if (wasActionOpenOnThis) {
+      if (activeActionTaskId) {
         setActiveActionTaskId(null);
-        return;
       }
-      startRenamingDivider(divider);
     }, 230);
     tapStateRef.current = { targetKey: key, count: 1, timer };
   };
@@ -1798,7 +1792,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const isRenaming = !isDivider && renamingTaskId === st.id;
             const hasChildren = !isDivider && (st.subtasks || []).length > 0;
             const hasChildInput = !isDivider && inlineSubtaskParentId === st.id;
-            const isSubExpanded = expandedTaskIds.has(st.id) || hasChildInput;
             const isActionsOpen = activeActionTaskId === st.id;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === st.id;
@@ -1981,7 +1974,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   onClick={(e) => {
                     e.stopPropagation();
                     if (justDraggedRef.current || justSwipedMainRef.current || isRenaming) return;
-                    handleTaskRowTap(st, hasChildren, isSubExpanded);
+                    handleTaskRowTap(st, hasChildren);
                   }}
                   className={`flex items-start justify-between py-1.5 pr-2 rounded-2xl transition-colors ${
                     dropPlacement === 'inside'
@@ -2070,21 +2063,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       </span>
                     )}
                   </div>
-                  {hasChildren && isSubExpanded && !isRenaming && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        clearPendingTap();
-                        toggleExpand(st.id);
-                      }}
-                      aria-label="Collapse subtasks"
-                      className="p-1.5 -mr-1 text-white/30 active:text-white transition-colors shrink-0 self-center"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.75} />
-                    </button>
-                  )}
                 </div>
 
                 {/* Uniform icon-only action toolbar for subtask (swipe Right->Left) */}
@@ -2635,8 +2613,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const isDivider = isDividerTask(task);
             const isRenaming = !isDivider && renamingTaskId === task.id;
             const hasSubtasks = !isDivider && (task.subtasks || []).length > 0;
-            const isTaskExpanded =
-              expandedTaskIds.has(task.id) || inlineSubtaskParentId === task.id;
             const isActionsOpen = activeActionTaskId === task.id;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === task.id;
@@ -2797,7 +2773,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   onClick={(e) => {
                     e.stopPropagation();
                     if (justDraggedRef.current || justSwipedMainRef.current || isRenaming) return;
-                    handleTaskRowTap(task, hasSubtasks, isTaskExpanded);
+                    handleTaskRowTap(task, hasSubtasks);
                   }}
                   className={`flex items-start justify-between gap-3 py-2.5 px-2.5 rounded-2xl transition-colors ${
                     dropPlacement === 'inside'
@@ -2881,21 +2857,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       </span>
                     )}
                   </div>
-                  {hasSubtasks && isTaskExpanded && !isRenaming && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        clearPendingTap();
-                        toggleExpand(task.id);
-                      }}
-                      aria-label="Collapse subtasks"
-                      className="p-1.5 -mr-1 text-white/30 active:text-white transition-colors shrink-0 self-center"
-                    >
-                      <ChevronUp className="w-4 h-4" strokeWidth={1.75} />
-                    </button>
-                  )}
                 </div>
 
                 {/* Uniform icon-only action toolbar for main task (swipe Right->Left) */}
