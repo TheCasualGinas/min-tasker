@@ -31,6 +31,13 @@ declare global {
       saveAttachment?: (fileName: string, base64: string) => Promise<boolean>;
       readAttachment?: (fileName: string) => Promise<{ base64: string; mimeType: string } | null>;
       deleteAttachment?: (fileName: string) => Promise<boolean>;
+      downloadAttachment?: (options: {
+        fileName?: string;
+        suggestedName: string;
+        mimeType?: string;
+        dataUrl?: string;
+      }) => Promise<{ ok: boolean; savedName?: string }>;
+      copyImageAttachment?: (options: { fileName?: string; dataUrl?: string }) => Promise<boolean>;
       openExternalUrl?: (url: string) => Promise<boolean>;
       getZoomFactor?: () => Promise<number>;
       adjustZoom?: (delta: number) => Promise<number>;

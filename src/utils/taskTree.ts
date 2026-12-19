@@ -214,6 +214,67 @@ export function sortSubtasksByCompletion(subtasks: Task[], movedTaskId?: string)
 }
 
 /**
+ * Returns the index of the first completed non-divider task in `items`, or -1 if none exist.
+ */
+export function findFirstCompletedIndex(items: Task[]): number {
+  for (let i = 0; i < items.length; i++) {
+    if (!isDividerTask(items[i]) && items[i].completed) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export interface ListTaskStats {
+  completed: number;
+  remaining: number;
+  total: number;
+}
+
+/**
+ * Recursively counts all completed and remaining non-divider tasks & subtasks belonging to `list`.
+ * For normal lists, also includes archived tasks in the Completed list whose origin matches `list`.
+ */
+export function computeListTaskStats(
+  allTasks: Task[],
+  list: TaskList | null | undefined
+): ListTaskStats {
+  if (!list) return { completed: 0, remaining: 0, total: 0 };
+  let completed = 0;
+  let remaining = 0;
+
+  const countTree = (nodes: Task[]) => {
+    for (const node of nodes) {
+      if (isDividerTask(node)) continue;
+      if (node.completed) completed++;
+      else remaining++;
+      if (node.subtasks && node.subtasks.length > 0) {
+        countTree(node.subtasks);
+      }
+    }
+  };
+
+  const targetIsCompletedArchive = isCompletedList(list);
+  const normalizedListName = list.name.trim().toLowerCase();
+
+  for (const root of allTasks) {
+    if (root.listId === list.id) {
+      countTree([root]);
+    } else if (!targetIsCompletedArchive && isCompletedList(root.listId)) {
+      const matchesId = Boolean(root.originListId && root.originListId === list.id);
+      const matchesName =
+        !root.originListId &&
+        Boolean(root.originListName && root.originListName.trim().toLowerCase() === normalizedListName);
+      if (matchesId || matchesName) {
+        countTree([root]);
+      }
+    }
+  }
+
+  return { completed, remaining, total: completed + remaining };
+}
+
+/**
  * Returns true if an automatic separator divider should be rendered directly before `items[index]`
  * (separating incomplete subtasks above from completed subtasks below, without duplicating a manual divider).
  */
@@ -628,7 +689,7 @@ export function toggleSubtaskAndSyncAncestors(
 
 /**
  * Appends a new incomplete subtask under `parentTaskId`, keeps incomplete subtasks sorted above completed ones,
- * and uncompletes any completed ancestors (for normal lists) so a parent with a fresh incomplete subtask stays active.
+ * and uncompletes any completed direct ancestors up to root (preserving completed status of all sibling subtasks!).
  */
 export function addSubtaskAndSyncAncestors(
   tasks: Task[],
@@ -639,7 +700,6 @@ export function addSubtaskAndSyncAncestors(
   let nextTasks = addSubtaskInTree(tasks, parentTaskId, newSubtask);
   if (!path || path.length === 0) return nextTasks;
 
-  const isRootInCompleted = isCompletedList(path[0].listId);
   let changedChildId = newSubtask.id;
 
   for (let i = path.length - 1; i >= 0; i--) {
@@ -648,7 +708,7 @@ export function addSubtaskAndSyncAncestors(
     if (!ancestor) break;
 
     const sortedSubtasks = sortSubtasksByCompletion(ancestor.subtasks || [], changedChildId);
-    const shouldUncomplete = !isRootInCompleted && ancestor.completed;
+    const shouldUncomplete = !isDividerTask(newSubtask) && !newSubtask.completed && ancestor.completed;
     const nextCompleted = shouldUncomplete ? false : ancestor.completed;
 
     nextTasks = updateTaskInTree(nextTasks, ancestorId, (node) => ({
@@ -671,6 +731,7 @@ export type DropPlacement = 'before' | 'after' | 'inside';
 /**
  * Moves `draggedId` relative to `targetId` anywhere in the tree (supports promoting out of a level,
  * nesting inside another task, moving between different parents, and reordering).
+ * Automatically keeps incomplete subtasks above completed subtasks inside any destination parent!
  */
 export function moveTaskRelativeInTree(
   tasks: Task[],
@@ -689,15 +750,44 @@ export function moveTaskRelativeInTree(
   const stripped = deleteTaskInTree(tasks, draggedId);
   const movedNode = updateSubtreeListId(dragged, target.listId);
 
+  let nextTasks: Task[];
   if (placement === 'inside') {
-    return addSubtaskInTree(stripped, targetId, movedNode);
-  }
-  if (placement === 'before') {
+    nextTasks = addSubtaskInTree(stripped, targetId, movedNode);
+  } else if (placement === 'before') {
     const res = insertTaskBeforeInTree(stripped, targetId, movedNode);
-    return res.inserted ? res.tasks : [...stripped, movedNode];
+    nextTasks = res.inserted ? res.tasks : [...stripped, movedNode];
+  } else {
+    const res = insertTaskAfterInTree(stripped, targetId, movedNode);
+    nextTasks = res.inserted ? res.tasks : [...stripped, movedNode];
   }
-  const res = insertTaskAfterInTree(stripped, targetId, movedNode);
-  return res.inserted ? res.tasks : [...stripped, movedNode];
+
+  // Ensure destination parent keeps incomplete subtasks cleanly pushed above completed subtasks
+  // and uncompletes direct completed ancestors when an incomplete task is moved inside.
+  const destCtx = findSiblingContext(nextTasks, movedNode.id);
+  if (destCtx && destCtx.parentId !== null) {
+    const parentPath = findTaskPath(nextTasks, destCtx.parentId);
+    if (parentPath && parentPath.length > 0) {
+      let childId = movedNode.id;
+      const movedIsIncomplete = !isDividerTask(movedNode) && !movedNode.completed;
+      for (let i = parentPath.length - 1; i >= 0; i--) {
+        const ancId = parentPath[i].id;
+        const anc = findTaskById(nextTasks, ancId);
+        if (!anc) break;
+        const sortedSubs = sortSubtasksByCompletion(anc.subtasks || [], childId);
+        const shouldUncomplete = movedIsIncomplete && anc.completed;
+        const nextComp = shouldUncomplete ? false : anc.completed;
+        nextTasks = updateTaskInTree(nextTasks, ancId, (node) => ({
+          ...node,
+          completed: nextComp,
+          subtasks: sortedSubs,
+        }));
+        if (!shouldUncomplete) break;
+        childId = ancId;
+      }
+    }
+  }
+
+  return nextTasks;
 }
 
 /**

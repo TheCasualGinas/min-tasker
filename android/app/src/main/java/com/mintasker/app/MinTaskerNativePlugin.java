@@ -4,14 +4,17 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
@@ -1101,6 +1104,103 @@ public class MinTaskerNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void downloadAttachment(PluginCall call) {
+        String rawFileName = call.getString("fileName", "");
+        String rawSuggested = call.getString("suggestedName", "");
+        String mimeArg = call.getString("mimeType", "");
+        String dataUrl = call.getString("dataUrl", "");
+
+        ioExecutor.execute(() -> {
+            JSObject ret = new JSObject();
+            try {
+                byte[] bytes = null;
+                if (rawFileName != null && !rawFileName.isEmpty()) {
+                    String safeName = sanitizeAttachmentFileName(rawFileName);
+                    String mode = getVaultMode();
+                    if ("internal".equals(mode)) {
+                        File target = new File(resolveInternalAttachmentsDir(false), safeName);
+                        if (target.exists() && target.isFile()) {
+                            try (FileInputStream fis = new FileInputStream(target)) {
+                                bytes = readStreamBytes(fis);
+                            }
+                        }
+                    } else if ("saf".equals(mode)) {
+                        DocumentFile attDir = resolveSafAttachmentsDir(false);
+                        if (attDir != null) {
+                            DocumentFile target = attDir.findFile(safeName);
+                            if (target != null && target.exists() && target.isFile()) {
+                                InputStream is = getContext().getContentResolver().openInputStream(target.getUri());
+                                if (is != null) bytes = readStreamBytes(is);
+                            }
+                        }
+                    }
+                }
+                if (bytes == null && dataUrl != null && dataUrl.contains(",")) {
+                    String b64 = dataUrl.substring(dataUrl.indexOf(',') + 1);
+                    bytes = Base64.decode(b64, Base64.DEFAULT);
+                }
+                if (bytes == null || bytes.length == 0) {
+                    ret.put("ok", false);
+                    call.resolve(ret);
+                    return;
+                }
+
+                String displayName = sanitizeAttachmentFileName(
+                    (rawSuggested != null && !rawSuggested.isEmpty())
+                        ? rawSuggested
+                        : (rawFileName != null && !rawFileName.isEmpty() ? rawFileName : ("download-" + System.currentTimeMillis() + ".bin"))
+                );
+                String mimeType = (mimeArg != null && !mimeArg.isEmpty()) ? mimeArg : guessMimeTypeFromFileName(displayName);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                    ContentResolver cr = getContext().getContentResolver();
+                    Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri != null) {
+                        try (OutputStream os = cr.openOutputStream(uri)) {
+                            if (os != null) {
+                                os.write(bytes);
+                                os.flush();
+                            }
+                        }
+                        values.clear();
+                        values.put(MediaStore.Downloads.IS_PENDING, 0);
+                        cr.update(uri, values, null, null);
+                        ret.put("ok", true);
+                        ret.put("savedName", displayName);
+                        call.resolve(ret);
+                        return;
+                    }
+                } else {
+                    File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    if (dlDir == null || (!dlDir.exists() && !dlDir.mkdirs())) {
+                        dlDir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    }
+                    if (dlDir != null) {
+                        if (!dlDir.exists()) dlDir.mkdirs();
+                        File outFile = new File(dlDir, displayName);
+                        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                            fos.write(bytes);
+                            fos.flush();
+                        }
+                        ret.put("ok", true);
+                        ret.put("savedName", outFile.getName());
+                        call.resolve(ret);
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {}
+            ret.put("ok", false);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
     public void openExternalUrl(PluginCall call) {
         String url = call.getString("url", "");
         if (url == null) url = "";
@@ -1134,7 +1234,7 @@ public class MinTaskerNativePlugin extends Plugin {
                 return info.versionName;
             }
         } catch (Exception ignored) {}
-        return "1.0.19";
+        return "1.0.20";
     }
 
     private static int compareVersions(String remote, String current) {

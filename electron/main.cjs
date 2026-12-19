@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, screen } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, screen, clipboard, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 let autoUpdater = null;
@@ -817,6 +817,64 @@ ipcMain.handle('delete-attachment', async (_event, fileName) => {
     return true;
   } catch (err) {
     console.error('delete-attachment error:', err);
+    return false;
+  }
+});
+
+function resolveAttachmentBuffer(payload) {
+  if (payload?.fileName) {
+    const currentDir = getConfiguredDataDir();
+    if (currentDir) {
+      const safeName = sanitizeAttachmentFileName(payload.fileName);
+      const targetPath = path.join(currentDir, '_attachments', safeName);
+      if (fs.existsSync(targetPath)) {
+        return fs.readFileSync(targetPath);
+      }
+    }
+  }
+  if (typeof payload?.dataUrl === 'string' && payload.dataUrl.includes(',')) {
+    const base64 = payload.dataUrl.slice(payload.dataUrl.indexOf(',') + 1);
+    return Buffer.from(base64, 'base64');
+  }
+  return null;
+}
+
+ipcMain.handle('download-attachment', async (_event, payload) => {
+  try {
+    const buf = resolveAttachmentBuffer(payload);
+    if (!buf) return { ok: false };
+    const downloadsDir = app.getPath('downloads');
+    if (!fs.existsSync(downloadsDir)) {
+      fs.mkdirSync(downloadsDir, { recursive: true });
+    }
+    const rawSuggested = sanitizeAttachmentFileName(
+      payload?.suggestedName || payload?.fileName || `attachment-${Date.now()}.bin`
+    );
+    const parsed = path.parse(rawSuggested);
+    let candidate = rawSuggested;
+    let counter = 1;
+    while (fs.existsSync(path.join(downloadsDir, candidate))) {
+      candidate = `${parsed.name} (${counter})${parsed.ext}`;
+      counter++;
+    }
+    fs.writeFileSync(path.join(downloadsDir, candidate), buf);
+    return { ok: true, savedName: candidate };
+  } catch (err) {
+    console.error('download-attachment error:', err);
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('copy-image-attachment', async (_event, payload) => {
+  try {
+    const buf = resolveAttachmentBuffer(payload);
+    if (!buf) return false;
+    const img = nativeImage.createFromBuffer(buf);
+    if (img.isEmpty()) return false;
+    clipboard.writeImage(img);
+    return true;
+  } catch (err) {
+    console.error('copy-image-attachment error:', err);
     return false;
   }
 });

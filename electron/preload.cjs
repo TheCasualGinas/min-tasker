@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveAttachment: (fileName, base64) => ipcRenderer.invoke('save-attachment', { fileName, base64 }),
   readAttachment: (fileName) => ipcRenderer.invoke('read-attachment', fileName),
   deleteAttachment: (fileName) => ipcRenderer.invoke('delete-attachment', fileName),
+  downloadAttachment: (options) => ipcRenderer.invoke('download-attachment', options),
+  copyImageAttachment: (options) => ipcRenderer.invoke('copy-image-attachment', options),
   openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
   onSyncDataUpdated: (callback) => {
     const listener = (_event, data) => callback(data);

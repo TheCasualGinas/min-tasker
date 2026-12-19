@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Check, Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, Copy, FolderInput, Plus } from 'lucide-react';
+import { Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
 import { saveTaskScrollTop } from '../utils/storage';
 import {
@@ -9,7 +9,26 @@ import {
   getDividerLabel,
   isCompletedList,
   shouldRenderAutoCompletedDivider,
+  findFirstCompletedIndex,
 } from '../utils/taskTree';
+
+// Animated monochrome SVG checkmark with smooth stroke draw
+export const AnimatedCheckIcon: React.FC<{ className?: string; animate?: boolean }> = ({
+  className = 'w-3 h-3',
+  animate = false,
+}) => (
+  <svg
+    className={`${className} ${animate ? 'animate-check-pop' : ''}`}
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.6"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M3.5 8.5L6.5 11.5L12.5 4.8" className={animate ? 'animate-check-draw' : ''} />
+  </svg>
+);
 
 // Minimalist L-shaped tree connector line (pure line, no arrow)
 export const LShapeIcon: React.FC<{ className?: string }> = ({
@@ -52,6 +71,8 @@ interface CenterTaskViewProps {
   drillDownTasks?: Task[];
   expandedTaskIds?: Set<string>;
   onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
+  completingTaskIds?: Set<string>;
+  uncheckingTaskIds?: Set<string>;
   initialScrollTop?: number;
   isFocusMode?: boolean;
   isCenterMode?: boolean;
@@ -88,6 +109,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   drillDownTasks = [],
   expandedTaskIds: expandedTaskIdsProp,
   onExpandedTaskIdsChange,
+  completingTaskIds,
+  uncheckingTaskIds,
   initialScrollTop = 0,
   isFocusMode = false,
   isCenterMode = true,
@@ -116,6 +139,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onOverflowChange,
 }) => {
   const [inlineSubtaskTaskId, setInlineSubtaskTaskId] = useState<string | null>(null);
+  const inlineSubtaskTaskIdRef = useRef<string | null>(inlineSubtaskTaskId);
+  inlineSubtaskTaskIdRef.current = inlineSubtaskTaskId;
   const [subtaskText, setSubtaskText] = useState('');
   const subtaskTextRef = useRef(subtaskText);
   subtaskTextRef.current = subtaskText;
@@ -591,6 +616,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   useEffect(() => {
     const handleTypeAddTask = (e: CustomEvent<{ char: string }>) => {
       if (isCompletedList(activeListId) && !isDrilledDown) return;
+      if (inlineSubtaskTaskIdRef.current || renamingTaskIdRef.current) return;
       const ch = e.detail?.char || '';
       setIsCreatingTask(true);
       newTaskTitleRef.current = newTaskTitleRef.current + ch;
@@ -607,6 +633,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
     const handleStartAddTask = () => {
       if (isCompletedList(activeListId) && !isDrilledDown) return;
+      if (inlineSubtaskTaskIdRef.current || renamingTaskIdRef.current) return;
       setIsCreatingTask(true);
       newTaskTitleRef.current = '';
       setNewTaskTitle('');
@@ -664,13 +691,6 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       newTaskTitleRef.current = '';
       setNewTaskTitle('');
       setIsCreatingTask(false);
-    } else if (e.key === 'Backspace' && newTaskTitleRef.current === '' && !e.repeat) {
-      e.stopPropagation();
-      e.preventDefault();
-      setIsCreatingTask(false);
-      if (tasks.length > 0) {
-        startRenamingTaskAtEnd(tasks[tasks.length - 1]);
-      }
     }
   };
 
@@ -793,16 +813,6 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       subtaskTextRef.current = '';
       setSubtaskText('');
       setInlineSubtaskTaskId(null);
-    } else if (e.key === 'Backspace' && subtaskTextRef.current === '' && !e.repeat) {
-      e.stopPropagation();
-      e.preventDefault();
-      subtaskTextRef.current = '';
-      setSubtaskText('');
-      setInlineSubtaskTaskId(null);
-      const siblings = parentTask.subtasks || [];
-      if (siblings.length > 0) {
-        startRenamingTaskAtEnd(siblings[siblings.length - 1]);
-      }
     }
   };
 
@@ -847,8 +857,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   const handleRenameTaskKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     task: Task,
-    siblings: Task[],
-    index: number
+    _siblings: Task[],
+    _index: number
   ) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -859,22 +869,6 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       e.stopPropagation();
       renamingTaskIdRef.current = null;
       setRenamingTaskId(null);
-    } else if (e.key === 'Backspace' && renameTaskValueRef.current === '' && !e.repeat) {
-      e.preventDefault();
-      e.stopPropagation();
-      const prevSibling = index > 0 ? siblings[index - 1] : null;
-      const nextSibling = index === 0 && siblings.length > 1 ? siblings[1] : null;
-
-      if (prevSibling) {
-        renamingTaskIdRef.current = prevSibling.id;
-        onDeleteTask(task.id);
-        startRenamingTaskAtEnd(prevSibling);
-      } else {
-        renamingTaskIdRef.current = null;
-        setRenamingTaskId(null);
-        onDeleteTask(task.id);
-        onSelectTask(nextSibling ? nextSibling.id : null);
-      }
     }
   };
 
@@ -908,6 +902,49 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
     if (subtasks.length === 0 && !hasInlineInput) return null;
 
+    const firstCompletedIdx = findFirstCompletedIndex(subtasks);
+    const renderAddSubtaskControl = () =>
+      hasInlineInput ? (
+        <div
+          className="pt-2 pb-1 flex items-center gap-2.5 animate-task-in"
+          style={{ paddingLeft: `${depth * 20 + 8}px` }}
+        >
+          <LShapeIcon className="w-3.5 h-3.5 text-white/40 shrink-0" />
+          <input
+            id={`inline-subtask-input-${parentTask.id}`}
+            type="text"
+            autoFocus
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            placeholder="New subtask..."
+            value={subtaskText}
+            onChange={(e) => {
+              subtaskTextRef.current = e.target.value;
+              setSubtaskText(e.target.value);
+            }}
+            onKeyDown={(e) => handleSubtaskKeyDown(e, parentTask)}
+            onBlur={() => handleSubtaskBlur(parentTask.id)}
+            className="flex-1 text-sm bg-transparent border-b border-white/35 text-white placeholder-white/30 focus:outline-none pb-0.5"
+          />
+        </div>
+      ) : isExpanded && subtasks.length > 0 ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            openInlineSubtaskForParent(parentTask.id);
+          }}
+          style={{ paddingLeft: `${depth * 20 + 8}px` }}
+          aria-label="Add new subtask"
+          title="Add new subtask"
+          className="group/addsub w-full flex items-center gap-2.5 py-2 pr-3 text-white/25 hover:text-white/65 active:scale-[0.99] transition-all cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+          <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
+        </button>
+      ) : null;
+
     return (
       <div
         className={`accordion-wrapper ${
@@ -920,11 +957,17 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           const isDragging = draggedTaskId === st.id;
           const isRenaming = !isDivider && renamingTaskId === st.id;
           const hasChildren = !isDivider && (st.subtasks || []).length > 0;
+          const isCompleting = Boolean(completingTaskIds?.has(st.id));
+          const isUnchecking = Boolean(uncheckingTaskIds?.has(st.id));
+          const visualCompleted = isUnchecking ? false : st.completed || isCompleting;
           const activeDropPlacement =
             dropTarget && 'taskId' in dropTarget && dropTarget.taskId === st.id
               ? dropTarget.placement
               : null;
-          const showAutoCompletedDivider = shouldRenderAutoCompletedDivider(subtasks, subIndex);
+          const isAtCompletedSplit = firstCompletedIdx === subIndex;
+          const showAutoCompletedDivider =
+            shouldRenderAutoCompletedDivider(subtasks, subIndex) &&
+            !(isAtCompletedSplit && !hasInlineInput && isExpanded && subtasks.length > 0);
 
           if (isDivider) {
             const dividerLabel = getDividerLabel(st);
@@ -1051,7 +1094,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           }
 
           return (
-            <div key={st.id} className="flex flex-col relative">
+            <div key={st.id} className="flex flex-col relative animate-task-in">
+              {/* When split into active & completed subtasks, keep Add Subtask right above completed subtasks! */}
+              {isAtCompletedSplit && renderAddSubtaskControl()}
               {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
               {showAutoCompletedDivider && (
                 <div
@@ -1127,12 +1172,17 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         e.stopPropagation();
                         onToggleTaskComplete(st.id);
                       }}
-                      className={`w-5 h-5 rounded-full border border-white/45 flex items-center justify-center shrink-0 transition-transform active:scale-80 ${
-                        st.completed ? 'bg-white border-white text-black' : 'hover:border-white bg-transparent'
-                      }`}
+                      className={`relative w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all duration-250 active:scale-85 ${
+                        visualCompleted
+                          ? 'bg-white/30 border-white/35 text-black/90 hover:bg-white/40'
+                          : 'border-white/45 hover:border-white bg-transparent'
+                      } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                     >
-                      {st.completed ? (
-                        <Check className="w-3 h-3 stroke-[3] animate-check-pop" />
+                      {isCompleting && (
+                        <span className="pointer-events-none absolute inset-0 rounded-full border border-white/45 animate-check-ring" />
+                      )}
+                      {visualCompleted ? (
+                        <AnimatedCheckIcon className="w-3 h-3" animate={isCompleting} />
                       ) : hasChildren ? (
                         <span className="w-2 h-2 rounded-full border border-white/25 pointer-events-none" />
                       ) : null}
@@ -1173,8 +1223,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         setRenameTaskValue(st.title);
                       }}
                       title="Right-click to rename"
-                      className={`text-[15px] font-normal break-words whitespace-normal leading-6 transition-colors duration-150 [word-spacing:0.12em] tracking-[0.018em] ${
-                        st.completed
+                      className={`text-[15px] font-normal break-words whitespace-normal leading-6 transition-all duration-300 [word-spacing:0.12em] tracking-[0.018em] ${
+                        visualCompleted
                           ? 'line-through text-white/30'
                           : 'text-white/70 group-hover/st:text-white'
                       }`}
@@ -1280,50 +1330,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           );
         })}
 
-        {/* Inline subtask input for this parent */}
-        {hasInlineInput ? (
-          <div
-            className="pt-2 flex items-center gap-2.5"
-            style={{ paddingLeft: `${depth * 20 + 8}px` }}
-          >
-            <LShapeIcon className="w-3.5 h-3.5 text-white/40 shrink-0" />
-            <input
-              id={`inline-subtask-input-${parentTask.id}`}
-              type="text"
-              autoFocus
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              placeholder="New subtask..."
-              value={subtaskText}
-              onChange={(e) => {
-                subtaskTextRef.current = e.target.value;
-                setSubtaskText(e.target.value);
-              }}
-              onKeyDown={(e) => handleSubtaskKeyDown(e, parentTask)}
-              onBlur={() => handleSubtaskBlur(parentTask.id)}
-              className="flex-1 text-sm bg-transparent border-b border-white/35 text-white placeholder-white/30 focus:outline-none pb-0.5"
-            />
-          </div>
-        ) : (
-          isExpanded &&
-          subtasks.length > 0 && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openInlineSubtaskForParent(parentTask.id);
-              }}
-              style={{ paddingLeft: `${depth * 20 + 8}px` }}
-              aria-label="Add new subtask"
-              title="Add new subtask"
-              className="group/addsub w-full flex items-center gap-2.5 py-2 pr-3 text-white/25 hover:text-white/65 transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-              <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
-            </button>
-          )
-        )}
+        {/* Inline subtask input / + button at bottom when there are no completed subtasks */}
+        {firstCompletedIdx === -1 && renderAddSubtaskControl()}
         </div>
       </div>
     );
@@ -1601,16 +1609,103 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             </div>
           )
         ) : (
-          tasks.map((task, taskIndex) => {
+          (() => {
+          const firstDrilledCompletedIdx = isDrilledDown ? findFirstCompletedIndex(tasks) : -1;
+          const renderDrilledAddControl = () => (
+            <>
+              {isDrilledDown && !isCreatingTask && tasks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsCreatingTask(true);
+                    newTaskTitleRef.current = '';
+                    setNewTaskTitle('');
+                    setTimeout(() => {
+                      const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+                      if (input) {
+                        input.focus({ preventScroll: true });
+                        scrollIntoViewIfOffscreen(input);
+                      }
+                    }, 30);
+                  }}
+                  aria-label="Add new subtask"
+                  title="Add new subtask"
+                  className={`group/addsub w-full flex items-center gap-2.5 py-2 ${
+                    isCenterMode ? 'px-5 sm:px-6' : 'px-3'
+                  } text-white/25 hover:text-white/65 active:scale-[0.99] transition-all cursor-pointer`}
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                  <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
+                </button>
+              )}
+              {isDrilledDown && isCreatingTask && (
+                <div className="task-item-row flex flex-col py-1 animate-task-in">
+                  <div
+                    className={`flex items-start justify-between gap-3.5 ${
+                      isCenterMode ? 'py-3 sm:py-3.5 px-5 sm:px-6' : 'py-2 px-3'
+                    } rounded-[28px] border border-white/25 bg-white/[0.04] transition-all`}
+                  >
+                    <div className="flex items-start gap-4 sm:gap-5 flex-1 min-w-0">
+                      <div
+                        className={`flex items-center justify-center shrink-0 ${
+                          isCenterMode ? 'h-7 sm:h-8 w-7 sm:w-8' : 'h-5 w-5'
+                        }`}
+                      >
+                        <div
+                          className={`${
+                            isCenterMode ? 'w-6 h-6 sm:w-7 sm:h-7' : 'w-4.5 h-4.5'
+                          } rounded-full border border-white/35`}
+                        />
+                      </div>
+                      <input
+                        id="new-task-inline-input"
+                        type="text"
+                        autoFocus
+                        spellCheck={false}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        placeholder="New subtask..."
+                        value={newTaskTitle}
+                        onChange={(e) => {
+                          newTaskTitleRef.current = e.target.value;
+                          setNewTaskTitle(e.target.value);
+                        }}
+                        onKeyDown={handleNewTaskKeyDown}
+                        onBlur={handleNewTaskBlur}
+                        className={`bg-transparent border-none text-white font-normal focus:outline-none w-full [word-spacing:0.18em] tracking-[0.02em] ${
+                          isCenterMode
+                            ? 'text-lg sm:text-xl leading-7 sm:leading-8'
+                            : 'text-sm leading-5'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+
+          return tasks.map((task, taskIndex) => {
             const isDivider = isDividerTask(task);
             const isDraggingTask = draggedTaskId === task.id;
             const isRenamingThisTask = !isDivider && renamingTaskId === task.id;
+            const isCompleting = Boolean(completingTaskIds?.has(task.id));
+            const isUnchecking = Boolean(uncheckingTaskIds?.has(task.id));
+            const visualCompleted = isUnchecking ? false : task.completed || isCompleting;
+            const isExitingArchive =
+              !isDrilledDown &&
+              ((isCompleting && !task.completed) || (isUnchecking && task.completed));
             const activeDropPlacement =
               dropTarget && 'taskId' in dropTarget && dropTarget.taskId === task.id
                 ? dropTarget.placement
                 : null;
+            const isAtDrilledCompletedSplit =
+              isDrilledDown && firstDrilledCompletedIdx === taskIndex;
             const showAutoCompletedDivider =
-              isDrilledDown && shouldRenderAutoCompletedDivider(tasks, taskIndex);
+              isDrilledDown &&
+              shouldRenderAutoCompletedDivider(tasks, taskIndex) &&
+              !(isAtDrilledCompletedSplit && !isCreatingTask);
 
             if (isDivider) {
               const dividerLabel = getDividerLabel(task);
@@ -1736,10 +1831,17 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             return (
               <div
                 key={task.id}
-                className={`task-item-row flex flex-col outline-none py-1 relative ${
-                  isDraggingTask ? 'opacity-30' : ''
+                className={`task-item-row flex flex-col outline-none py-1 relative transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isDraggingTask
+                    ? 'opacity-30'
+                    : isExitingArchive
+                    ? 'opacity-0 translate-x-3 scale-[0.985]'
+                    : 'animate-task-in'
                 }`}
               >
+                {/* When drilled-down subtasks are split, keep Add Subtask right above completed subtasks! */}
+                {isAtDrilledCompletedSplit && renderDrilledAddControl()}
+
                 {/* Auto separator divider when viewing drilled-down subtasks */}
                 {showAutoCompletedDivider && (
                   <div className="flex items-center px-5 sm:px-6 py-2 pointer-events-none select-none">
@@ -1810,19 +1912,21 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           e.stopPropagation();
                           onToggleTaskComplete(task.id);
                         }}
-                        className={`${
+                        className={`relative ${
                           isCenterMode ? 'w-6 h-6 sm:w-7 sm:h-7' : 'w-4.5 h-4.5'
-                        } rounded-full border border-white/50 flex items-center justify-center shrink-0 transition-transform active:scale-80 ${
-                          task.completed
-                            ? 'bg-white border-white text-black'
-                            : 'hover:border-white bg-transparent'
-                        }`}
+                        } rounded-full border flex items-center justify-center shrink-0 transition-all duration-250 active:scale-85 ${
+                          visualCompleted
+                            ? 'bg-white/30 border-white/35 text-black/90 hover:bg-white/40'
+                            : 'border-white/50 hover:border-white bg-transparent'
+                        } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                       >
-                        {task.completed ? (
-                          <Check
-                            className={`${
-                              isCenterMode ? 'w-4 h-4 stroke-[3]' : 'w-3 h-3 stroke-[2.5]'
-                            } animate-check-pop`}
+                        {isCompleting && (
+                          <span className="pointer-events-none absolute inset-0 rounded-full border border-white/45 animate-check-ring" />
+                        )}
+                        {visualCompleted ? (
+                          <AnimatedCheckIcon
+                            className={isCenterMode ? 'w-4 h-4' : 'w-3 h-3'}
+                            animate={isCompleting}
                           />
                         ) : (task.subtasks || []).length > 0 ? (
                           <span
@@ -1876,8 +1980,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           isCenterMode
                             ? 'text-lg sm:text-xl leading-7 sm:leading-8'
                             : 'text-sm leading-5'
-                        } font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal transition-colors duration-200 ${
-                          task.completed
+                        } font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal transition-all duration-300 ${
+                          visualCompleted
                             ? 'line-through text-white/30'
                             : 'text-white/75 group-hover/main:text-white'
                         }`}
@@ -1983,7 +2087,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 {renderSubtasks(task, 1)}
               </div>
             );
-          })
+          });
+          })()
         )}
 
         {/* Drop indicator when promoting a dragged subtask to the end of current level */}
@@ -1991,37 +2096,40 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           <div className="h-[2px] bg-white/80 rounded-full mx-4 my-1 pointer-events-none" />
         )}
 
-        {/* Subtle Add new subtask button at bottom when viewing a drilled-down task */}
-        {isDrilledDown && !isCreatingTask && tasks.length > 0 && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setIsCreatingTask(true);
-              newTaskTitleRef.current = '';
-              setNewTaskTitle('');
-              setTimeout(() => {
-                const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
-                if (input) {
-                  input.focus({ preventScroll: true });
-                  scrollIntoViewIfOffscreen(input);
-                }
-              }, 30);
-            }}
-            aria-label="Add new subtask"
-            title="Add new subtask"
-            className={`group/addsub w-full flex items-center gap-2.5 py-2 ${
-              isCenterMode ? 'px-5 sm:px-6' : 'px-3'
-            } text-white/25 hover:text-white/65 transition-colors cursor-pointer`}
-          >
-            <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-            <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
-          </button>
-        )}
+        {/* Subtle Add new subtask button at bottom when viewing a drilled-down task (only when no completed split above) */}
+        {isDrilledDown &&
+          !isCreatingTask &&
+          tasks.length > 0 &&
+          findFirstCompletedIndex(tasks) === -1 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsCreatingTask(true);
+                newTaskTitleRef.current = '';
+                setNewTaskTitle('');
+                setTimeout(() => {
+                  const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+                  if (input) {
+                    input.focus({ preventScroll: true });
+                    scrollIntoViewIfOffscreen(input);
+                  }
+                }, 30);
+              }}
+              aria-label="Add new subtask"
+              title="Add new subtask"
+              className={`group/addsub w-full flex items-center gap-2.5 py-2 ${
+                isCenterMode ? 'px-5 sm:px-6' : 'px-3'
+              } text-white/25 hover:text-white/65 active:scale-[0.99] transition-all cursor-pointer`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
+            </button>
+          )}
 
-        {/* Inline new task creation when typing or Ctrl+T */}
-        {isCreatingTask && (
-          <div className="task-item-row flex flex-col py-1 animate-app-in">
+        {/* Inline new task creation when typing or Ctrl+T (rendered here at bottom unless already placed above drilled-down completed split) */}
+        {isCreatingTask && !(isDrilledDown && findFirstCompletedIndex(tasks) !== -1) && (
+          <div className="task-item-row flex flex-col py-1 animate-task-in">
             <div
               className={`flex items-start justify-between gap-3.5 ${
                 isCenterMode ? 'py-3 sm:py-3.5 px-5 sm:px-6' : 'py-2 px-3'

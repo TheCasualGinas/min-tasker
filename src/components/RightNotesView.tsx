@@ -1,12 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { ArrowLeft, ArrowRight, X } from 'lucide-react';
 import { Attachment, Task, TaskList } from '../types';
+import { ListTaskStats } from '../utils/taskTree';
 import { AttachmentSection } from './AttachmentSection';
 import { createImageAttachmentFromFile } from '../utils/attachments';
 
 interface RightNotesViewProps {
   task: Task | null;
   activeList: TaskList | null;
+  listStats?: ListTaskStats;
   isTaskSelected?: boolean;
   isFocusMode?: boolean;
   isCenterMode?: boolean;
@@ -17,6 +19,7 @@ interface RightNotesViewProps {
   onDeleteTaskAttachment?: (taskId: string, attachmentId: string) => void;
   onAddListAttachment?: (listId: string, attachment: Attachment) => void;
   onDeleteListAttachment?: (listId: string, attachmentId: string) => void;
+  onNotify?: (message: string) => void;
   onClearSelectedTask?: () => void;
   onSwapToCenter?: () => void;
 }
@@ -24,6 +27,7 @@ interface RightNotesViewProps {
 export const RightNotesView: React.FC<RightNotesViewProps> = ({
   task,
   activeList,
+  listStats,
   isTaskSelected = false,
   isFocusMode = false,
   isCenterMode = false,
@@ -34,6 +38,7 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
   onDeleteTaskAttachment,
   onAddListAttachment,
   onDeleteListAttachment,
+  onNotify,
   onClearSelectedTask,
   onSwapToCenter,
 }) => {
@@ -225,6 +230,18 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
       >
         {hasContext && (
           <>
+            {/* Subtle dimmed task progress stats auto-displayed at top of List Note (note tổng) */}
+            {!isTaskMode && listStats && (
+              <div
+                className={`shrink-0 flex items-center gap-2 pb-2 mb-1 font-normal text-white/30 select-none tabular-nums tracking-wide ${
+                  isCenterMode ? 'text-xs px-1' : 'text-[11px] px-0.5'
+                }`}
+              >
+                <span>{listStats.completed} completed</span>
+                <span className="text-white/15">·</span>
+                <span>{listStats.remaining} remaining</span>
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               value={currentContent}
@@ -245,6 +262,7 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
               compact={!isCenterMode}
               onAddAttachment={handleAddAttachment}
               onDeleteAttachment={handleDeleteAttachment}
+              onNotify={onNotify}
             />
           </>
         )}

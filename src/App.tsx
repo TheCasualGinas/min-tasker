@@ -50,7 +50,9 @@ import {
   moveTaskRelativeInTree,
   DropPlacement,
   formatTaskAsMarkdown,
+  computeListTaskStats,
 } from './utils/taskTree';
+import { playCompleteSound, playUncheckSound } from './utils/sound';
 
 // Stealth bottom-left controls: Folder switcher icon above Version text (hidden by default, visible on hover)
 interface BottomLeftCornerControlsProps {
@@ -64,7 +66,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.19');
+  const [version, setVersion] = useState<string>('1.0.20');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -431,6 +433,56 @@ export const App: React.FC = () => {
 
   const [actionToast, setActionToast] = useState<string | null>(null);
   const actionToastTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Transient animation states for silky task complete & uncheck feedback across PC and Mobile
+  const [completingTaskIds, setCompletingTaskIds] = useState<Set<string>>(new Set());
+  const completingTaskIdsRef = useRef(completingTaskIds);
+  completingTaskIdsRef.current = completingTaskIds;
+  const [uncheckingTaskIds, setUncheckingTaskIds] = useState<Set<string>>(new Set());
+  const uncheckingTaskIdsRef = useRef(uncheckingTaskIds);
+  uncheckingTaskIdsRef.current = uncheckingTaskIds;
+  const animTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const flashTaskAnimation = (
+    kind: 'complete' | 'uncheck',
+    taskId: string,
+    durationMs: number,
+    onDone?: () => void
+  ) => {
+    const key = `${kind}:${taskId}`;
+    const existing = animTimersRef.current.get(key);
+    if (existing) clearTimeout(existing);
+    if (kind === 'complete') {
+      setCompletingTaskIds((prev) => new Set(prev).add(taskId));
+    } else {
+      setUncheckingTaskIds((prev) => new Set(prev).add(taskId));
+    }
+    const timer = setTimeout(() => {
+      animTimersRef.current.delete(key);
+      if (kind === 'complete') {
+        setCompletingTaskIds((prev) => {
+          const next = new Set(prev);
+          next.delete(taskId);
+          return next;
+        });
+      } else {
+        setUncheckingTaskIds((prev) => {
+          const next = new Set(prev);
+          next.delete(taskId);
+          return next;
+        });
+      }
+      onDone?.();
+    }, durationMs);
+    animTimersRef.current.set(key, timer);
+  };
+
+  useEffect(() => {
+    return () => {
+      animTimersRef.current.forEach((t) => clearTimeout(t));
+      animTimersRef.current.clear();
+    };
+  }, []);
 
   const showActionToast = (message: string) => {
     setActionToast(message);
@@ -1298,7 +1350,7 @@ export const App: React.FC = () => {
   const restoreRootTaskFromCompleted = (
     baseTasks: Task[],
     rootTask: Task,
-    uncheckEntireSubtree: boolean
+    options?: { followRestoredTask?: boolean; toastMessage?: string }
   ) => {
     const currentLists = listsRef.current;
     const fallbackName =
@@ -1334,6 +1386,7 @@ export const App: React.FC = () => {
         ? `${rootTask.notes.trimEnd()}\n${restoreLine}`
         : restoreLine;
 
+    // Preserve completed status of all existing subtasks when restoring (never wipe completed subtasks!)
     const preparedRoot: Task = {
       ...rootTask,
       completed: false,
@@ -1341,10 +1394,7 @@ export const App: React.FC = () => {
       originListId: targetList.id,
       originListName: targetList.name,
     };
-    const restoredSubtree = uncheckEntireSubtree
-      ? setSubtreeCompleted(preparedRoot, false)
-      : preparedRoot;
-    const restoredTask = updateSubtreeListId(restoredSubtree, targetList.id);
+    const restoredTask = updateSubtreeListId(preparedRoot, targetList.id);
 
     setTasks(
       sortListTasksByLeadingNumber(
@@ -1353,20 +1403,27 @@ export const App: React.FC = () => {
       )
     );
 
-    const curSelected = selectedTaskIdRef.current;
-    if (curSelected && isDescendantOrSelf(baseTasks, rootTask.id, curSelected)) {
-      setSelectedTaskId(null);
-    }
-    const curDrill = drillDownPathRef.current;
-    const badIdx = curDrill.findIndex((id) => isDescendantOrSelf(baseTasks, rootTask.id, id));
-    if (badIdx !== -1) {
-      setDrillDownPath(curDrill.slice(0, badIdx));
+    if (options?.followRestoredTask) {
+      setActiveListId(targetList.id);
+    } else {
+      const curSelected = selectedTaskIdRef.current;
+      if (curSelected && isDescendantOrSelf(baseTasks, rootTask.id, curSelected)) {
+        setSelectedTaskId(null);
+      }
+      const curDrill = drillDownPathRef.current;
+      const badIdx = curDrill.findIndex((id) => isDescendantOrSelf(baseTasks, rootTask.id, id));
+      if (badIdx !== -1) {
+        setDrillDownPath(curDrill.slice(0, badIdx));
+      }
     }
 
-    showActionToast(`Restored to "${formatShortTitle(targetList.name)}"`);
+    showActionToast(options?.toastMessage || `Restored to "${formatShortTitle(targetList.name)}"`);
   };
 
   const handleToggleTaskComplete = (taskId: string) => {
+    if (completingTaskIdsRef.current.has(taskId) || uncheckingTaskIdsRef.current.has(taskId)) {
+      return;
+    }
     const currentTasks = tasksRef.current;
     const targetTask = findTaskById(currentTasks, taskId);
     if (!targetTask || isDividerTask(targetTask)) return;
@@ -1375,24 +1432,40 @@ export const App: React.FC = () => {
     const nextCompleted = !targetTask.completed;
     const isSubtask = Boolean(ctx && ctx.parentId !== null);
 
+    if (nextCompleted) {
+      playCompleteSound();
+    } else {
+      playUncheckSound();
+    }
+
     // Subtask: cascades down, sorts completed subtasks below active ones, and bubbles completion up to parent(s).
     // When every real subtask is completed all the way up to the main task, the main task auto-completes (and archives to Completed)!
     if (isSubtask && ctx && ctx.parentId) {
       recordLastEditedTask(taskId);
       takeSnapshot();
       const result = toggleSubtaskAndSyncAncestors(currentTasks, taskId, nextCompleted);
+      flashTaskAnimation(nextCompleted ? 'complete' : 'uncheck', taskId, 340);
 
       if (result.rootCompletedChanged && result.rootTask) {
         if (result.rootTask.completed && !isCompletedList(result.rootTask.listId)) {
-          archiveRootTaskToCompleted(
-            result.tasks,
-            result.rootTask,
-            'All subtasks done · Moved to Completed'
-          );
+          setTasks(result.tasks);
+          const rootId = result.rootTask.id;
+          flashTaskAnimation('complete', rootId, 280, () => {
+            const latestRoot = findTaskById(tasksRef.current, rootId);
+            if (latestRoot && latestRoot.completed && !isCompletedList(latestRoot.listId)) {
+              archiveRootTaskToCompleted(
+                tasksRef.current,
+                latestRoot,
+                'All subtasks done · Moved to Completed'
+              );
+            }
+          });
           return;
         }
         if (!result.rootTask.completed && isCompletedList(result.rootTask.listId)) {
-          restoreRootTaskFromCompleted(result.tasks, result.rootTask, false);
+          restoreRootTaskFromCompleted(result.tasks, result.rootTask, {
+            followRestoredTask: drillDownPathRef.current.length > 0,
+          });
           return;
         }
       }
@@ -1401,23 +1474,32 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Main task marked COMPLETED inside a normal list -> append timestamp & full path to note, move to Completed list
+    // Main task marked COMPLETED inside a normal list -> play completion animation then move to Completed list
     if (nextCompleted && !isCompletedList(targetTask.listId)) {
-      takeSnapshot();
-      archiveRootTaskToCompleted(currentTasks, targetTask, 'Moved to Completed');
+      flashTaskAnimation('complete', taskId, 270, () => {
+        const latest = findTaskById(tasksRef.current, taskId);
+        if (!latest || isCompletedList(latest.listId)) return;
+        takeSnapshot();
+        archiveRootTaskToCompleted(tasksRef.current, latest, 'Moved to Completed');
+      });
       return;
     }
 
-    // Main task UNTICKED inside Completed list -> restore to original list (auto-creating if deleted) & log restore date
+    // Main task UNTICKED inside Completed list -> play uncheck animation then restore to original list (preserving completed subtasks!)
     if (!nextCompleted && isCompletedList(targetTask.listId)) {
-      takeSnapshot();
-      restoreRootTaskFromCompleted(currentTasks, targetTask, true);
+      flashTaskAnimation('uncheck', taskId, 230, () => {
+        const latest = findTaskById(tasksRef.current, taskId);
+        if (!latest || !isCompletedList(latest.listId)) return;
+        takeSnapshot();
+        restoreRootTaskFromCompleted(tasksRef.current, latest);
+      });
       return;
     }
 
     // Fallback toggle
     recordLastEditedTask(taskId);
     takeSnapshot();
+    flashTaskAnimation(nextCompleted ? 'complete' : 'uncheck', taskId, 320);
     setTasks((prev) =>
       updateTaskInTree(prev, taskId, (t) => setSubtreeCompleted(t, nextCompleted))
     );
@@ -1456,12 +1538,27 @@ export const App: React.FC = () => {
   };
 
   // Requirement: Task mới sẽ luôn ở dưới task cũ (appended to bottom)
+  // If adding a new subtask inside a task that is currently in Completed, auto-pull it up to its old list (or recreate that list)!
   const handleAddTask = (title: string, addSubtaskImmediately = false) => {
     takeSnapshot();
     if (currentParentTask) {
       const newSubtask = createEmptyTask(title, activeListId);
       lastEditedRootTaskIdRef.current = newSubtask.id;
-      setTasks((prev) => addSubtaskAndSyncAncestors(prev, currentParentTask.id, newSubtask));
+      const parentPath = findTaskPath(tasksRef.current, currentParentTask.id);
+      const rootBefore = parentPath && parentPath.length > 0 ? parentPath[0] : null;
+      const updated = addSubtaskAndSyncAncestors(tasksRef.current, currentParentTask.id, newSubtask);
+
+      if (rootBefore && isCompletedList(rootBefore.listId)) {
+        const updatedRoot = findTaskById(updated, rootBefore.id);
+        if (updatedRoot) {
+          restoreRootTaskFromCompleted(updated, updatedRoot, { followRestoredTask: true });
+        } else {
+          setTasks(updated);
+        }
+      } else {
+        setTasks(updated);
+      }
+
       if (addSubtaskImmediately) {
         setSelectedTaskId(newSubtask.id);
         setTimeout(() => {
@@ -1507,7 +1604,22 @@ export const App: React.FC = () => {
     recordLastEditedTask(parentTaskId);
     takeSnapshot();
     const newSubtask = createEmptyTask(title, activeListId);
-    setTasks((prev) => addSubtaskAndSyncAncestors(prev, parentTaskId, newSubtask));
+    const parentPath = findTaskPath(tasksRef.current, parentTaskId);
+    const rootBefore = parentPath && parentPath.length > 0 ? parentPath[0] : null;
+    const updated = addSubtaskAndSyncAncestors(tasksRef.current, parentTaskId, newSubtask);
+
+    if (rootBefore && isCompletedList(rootBefore.listId)) {
+      const updatedRoot = findTaskById(updated, rootBefore.id);
+      if (updatedRoot) {
+        restoreRootTaskFromCompleted(updated, updatedRoot, {
+          followRestoredTask: drillDownPathRef.current.length > 0,
+        });
+      } else {
+        setTasks(updated);
+      }
+    } else {
+      setTasks(updated);
+    }
 
     if (openChildImmediately) {
       setSelectedTaskId(newSubtask.id);
@@ -1723,6 +1835,7 @@ export const App: React.FC = () => {
   };
 
   // Cross-level drag & drop: move any task/subtask before, after, or inside any other task/subtask
+  // Automatically keeps incomplete tasks above completed subtasks and pulls from Completed if needed!
   const handleMoveTaskRelative = (
     draggedId: string,
     targetId: string,
@@ -1730,8 +1843,25 @@ export const App: React.FC = () => {
   ) => {
     if (!draggedId || !targetId || draggedId === targetId) return;
     if (isDescendantOrSelf(tasksRef.current, draggedId, targetId)) return;
+    const draggedObj = findTaskById(tasksRef.current, draggedId);
     takeSnapshot();
-    setTasks((prev) => moveTaskRelativeInTree(prev, draggedId, targetId, placement));
+    const movedTree = moveTaskRelativeInTree(tasksRef.current, draggedId, targetId, placement);
+    const destPath = findTaskPath(movedTree, draggedId);
+    const destRoot = destPath && destPath.length > 0 ? destPath[0] : null;
+    if (
+      draggedObj &&
+      !isDividerTask(draggedObj) &&
+      !draggedObj.completed &&
+      destRoot &&
+      destRoot.id !== draggedId &&
+      isCompletedList(destRoot.listId)
+    ) {
+      restoreRootTaskFromCompleted(movedTree, destRoot, {
+        followRestoredTask: drillDownPathRef.current.length > 0,
+      });
+    } else {
+      setTasks(movedTree);
+    }
     recordLastEditedTask(placement === 'inside' ? targetId : draggedId);
   };
 
@@ -1746,13 +1876,23 @@ export const App: React.FC = () => {
     takeSnapshot();
     const targetListId = activeListIdRef.current || dragged.listId;
     const movedNode = updateSubtreeListId(dragged, targetListId);
-    setTasks((prev) => {
-      const stripped = deleteTaskInTree(prev, draggedId);
-      if (targetParentId) {
-        return addSubtaskInTree(stripped, targetParentId, movedNode);
+    const stripped = deleteTaskInTree(tasksRef.current, draggedId);
+    if (targetParentId) {
+      const updated = addSubtaskAndSyncAncestors(stripped, targetParentId, movedNode);
+      const destPath = findTaskPath(updated, targetParentId);
+      const destRoot = destPath && destPath.length > 0 ? destPath[0] : null;
+      if (!isDividerTask(movedNode) && !movedNode.completed && destRoot && isCompletedList(destRoot.listId)) {
+        restoreRootTaskFromCompleted(updated, destRoot, { followRestoredTask: true });
+      } else {
+        setTasks(updated);
       }
-      return [...stripped, movedNode];
-    });
+    } else {
+      setTasks(
+        isDividerTask(movedNode)
+          ? [...stripped, movedNode]
+          : sortListTasksByLeadingNumber([...stripped, movedNode], targetListId)
+      );
+    }
     lastEditedRootTaskIdRef.current = draggedId;
   };
 
@@ -1835,16 +1975,29 @@ export const App: React.FC = () => {
 
     takeSnapshot();
     const movedSubtree = updateSubtreeListId(task, targetListId);
+    const stripped = deleteTaskInTree(tasksRef.current, taskId);
 
-    setTasks((prev) => {
-      const stripped = deleteTaskInTree(prev, taskId);
-      if (targetParentTaskId) {
-        const added = addSubtaskInTree(stripped, targetParentTaskId, movedSubtree);
-        return isDividerTask(movedSubtree) ? added : sortSiblingScopeInTree(added, movedSubtree.id);
+    if (targetParentTaskId) {
+      const added = addSubtaskAndSyncAncestors(stripped, targetParentTaskId, movedSubtree);
+      const destPath = findTaskPath(added, targetParentTaskId);
+      const destRoot = destPath && destPath.length > 0 ? destPath[0] : null;
+      if (
+        !isDividerTask(movedSubtree) &&
+        !movedSubtree.completed &&
+        destRoot &&
+        isCompletedList(destRoot.listId)
+      ) {
+        restoreRootTaskFromCompleted(added, destRoot, {
+          toastMessage: `Moved & restored to "${formatShortTitle(destRoot.originListName || destinationLabel)}"`,
+        });
+        setMovingTaskId(null);
+        return;
       }
+      setTasks(added);
+    } else {
       const next = [...stripped, movedSubtree];
-      return isDividerTask(movedSubtree) ? next : sortListTasksByLeadingNumber(next, targetListId);
-    });
+      setTasks(isDividerTask(movedSubtree) ? next : sortListTasksByLeadingNumber(next, targetListId));
+    }
 
     const curSelected = selectedTaskIdRef.current;
     if (curSelected && isDescendantOrSelf(tasksRef.current, taskId, curSelected)) {
@@ -2055,6 +2208,8 @@ export const App: React.FC = () => {
     input.click();
   };
 
+  const activeListStats = computeListTaskStats(tasks, activeList);
+
   // Render panel based on slot and whether it is in center or side
   const renderPanel = (
     slot: PanelSlot,
@@ -2072,6 +2227,8 @@ export const App: React.FC = () => {
           drillDownTasks={drillDownTasks}
           expandedTaskIds={expandedTaskIds}
           onExpandedTaskIdsChange={setExpandedTaskIds}
+          completingTaskIds={completingTaskIds}
+          uncheckingTaskIds={uncheckingTaskIds}
           initialScrollTop={initialView.taskScrollTop}
           isFocusMode={isFocusMode}
           isCenterMode={isCenter}
@@ -2105,6 +2262,7 @@ export const App: React.FC = () => {
         <RightNotesView
           task={selectedTask}
           activeList={activeList || null}
+          listStats={activeListStats}
           isTaskSelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
           isFocusMode={isFocusMode}
           isCenterMode={isCenter}
@@ -2116,6 +2274,7 @@ export const App: React.FC = () => {
           onDeleteTaskAttachment={handleDeleteTaskAttachment}
           onAddListAttachment={handleAddListAttachment}
           onDeleteListAttachment={handleDeleteListAttachment}
+          onNotify={showActionToast}
           onClearSelectedTask={() => setSelectedTaskId(null)}
         />
       );
@@ -2172,12 +2331,15 @@ export const App: React.FC = () => {
           activeListId={activeListId}
           selectedTaskId={selectedTaskId}
           selectedTaskForNote={selectedTask}
+          listStats={activeListStats}
           isTaskExplicitlySelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
           drillDownTasks={drillDownTasks}
           expandedTaskIds={expandedTaskIds}
           onExpandedTaskIdsChange={setExpandedTaskIds}
           drawerExpandedIds={drawerExpandedIds}
           onDrawerExpandedIdsChange={setDrawerExpandedIds}
+          completingTaskIds={completingTaskIds}
+          uncheckingTaskIds={uncheckingTaskIds}
           initialScrollTop={initialView.taskScrollTop}
           initialNoteSheetMode={initialView.mobileNoteSheetMode}
           initialListsOpen={initialView.mobileListsOpen}
@@ -2218,6 +2380,7 @@ export const App: React.FC = () => {
           onDeleteTaskAttachment={handleDeleteTaskAttachment}
           onAddListAttachment={handleAddListAttachment}
           onDeleteListAttachment={handleDeleteListAttachment}
+          onNotify={showActionToast}
           currentDataDir={currentDataDir}
           onChooseDataFolder={handleOpenExistingFolder}
           onRefreshData={handleRefreshData}

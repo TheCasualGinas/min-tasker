@@ -1,10 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  Check,
   Trash2,
   FileText,
   ArrowLeft,
+  ArrowRight,
   Search,
   Plus,
   Minus,
@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { Attachment, Task, TaskList } from '../types';
 import { patchViewState, saveTaskScrollTop } from '../utils/storage';
-import { LShapeIcon, FullViewIcon } from './CenterTaskView';
+import { LShapeIcon, FullViewIcon, AnimatedCheckIcon } from './CenterTaskView';
 import { ObsidianEditor, ObsidianEditorHandle } from './ObsidianEditor';
 import { AttachmentSection } from './AttachmentSection';
 import {
@@ -38,6 +38,8 @@ import {
   isDividerTask,
   getDividerLabel,
   shouldRenderAutoCompletedDivider,
+  findFirstCompletedIndex,
+  ListTaskStats,
 } from '../utils/taskTree';
 
 interface MobileShellProps {
@@ -48,12 +50,15 @@ interface MobileShellProps {
   activeListId: string;
   selectedTaskId: string | null;
   selectedTaskForNote: Task | null;
+  listStats?: ListTaskStats;
   isTaskExplicitlySelected: boolean;
   drillDownTasks: Task[];
   expandedTaskIds?: Set<string>;
   onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
   drawerExpandedIds?: Set<string>;
   onDrawerExpandedIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
+  completingTaskIds?: Set<string>;
+  uncheckingTaskIds?: Set<string>;
   initialScrollTop?: number;
   initialNoteSheetMode?: NoteSheetMode;
   initialListsOpen?: boolean;
@@ -94,6 +99,7 @@ interface MobileShellProps {
   onDeleteTaskAttachment?: (taskId: string, attachmentId: string) => void;
   onAddListAttachment?: (listId: string, attachment: Attachment) => void;
   onDeleteListAttachment?: (listId: string, attachmentId: string) => void;
+  onNotify?: (message: string) => void;
   currentDataDir?: string;
   onChooseDataFolder: () => Promise<void> | void;
   onRefreshData?: () => Promise<void> | void;
@@ -126,12 +132,15 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   activeListId,
   selectedTaskId,
   selectedTaskForNote,
+  listStats,
   isTaskExplicitlySelected,
   drillDownTasks,
   expandedTaskIds: expandedTaskIdsProp,
   onExpandedTaskIdsChange,
   drawerExpandedIds: drawerExpandedIdsProp,
   onDrawerExpandedIdsChange,
+  completingTaskIds,
+  uncheckingTaskIds,
   initialScrollTop = 0,
   initialNoteSheetMode,
   initialListsOpen,
@@ -172,6 +181,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onDeleteTaskAttachment,
   onAddListAttachment,
   onDeleteListAttachment,
+  onNotify,
   currentDataDir,
   onChooseDataFolder,
   onRefreshData,
@@ -182,7 +192,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.19');
+  const [appVersion, setAppVersion] = useState<string>('1.0.20');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -1113,11 +1123,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       commitDraftIfAny(e.shiftKey, !e.shiftKey);
     } else if (e.key === 'Escape') {
       draftInputRef.current?.blur();
-    } else if (e.key === 'Backspace' && draftTextRef.current === '' && !e.repeat) {
-      if (scopeTasks.length > 0) {
-        e.preventDefault();
-        startRenamingTaskAtEnd(scopeTasks[scopeTasks.length - 1]);
-      }
     }
   };
 
@@ -1613,8 +1618,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const handleRenameTaskKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     task: Task,
-    siblings: Task[],
-    index: number
+    _siblings: Task[],
+    _index: number
   ) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1625,19 +1630,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       e.stopPropagation();
       renamingTaskIdRef.current = null;
       setRenamingTaskId(null);
-    } else if (e.key === 'Backspace' && renameTaskValueRef.current === '' && !e.repeat) {
-      e.preventDefault();
-      e.stopPropagation();
-      const prevSibling = index > 0 ? siblings[index - 1] : null;
-      if (prevSibling) {
-        renamingTaskIdRef.current = prevSibling.id;
-        onDeleteTask(task.id);
-        startRenamingTaskAtEnd(prevSibling);
-      } else {
-        renamingTaskIdRef.current = null;
-        setRenamingTaskId(null);
-        onDeleteTask(task.id);
-      }
     }
   };
 
@@ -1698,45 +1690,35 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             <div key={node.id} className="flex flex-col">
               <div
                 style={{ paddingLeft: `${Math.min(depth, 5) * 14 + 6}px` }}
-                className={`flex items-center justify-between pr-2 rounded-xl transition-colors ${
+                className={`flex items-center justify-between pr-1 rounded-xl transition-colors ${
                   isCurrentlyDrilled
                     ? 'bg-white/[0.08] text-white'
                     : 'text-white/55'
                 }`}
               >
-                <div className="flex items-center shrink-0 mr-2">
-                  <LShapeIcon className="w-3 h-3 text-white/30 shrink-0 mr-1" />
-                  {hasChildren ? (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleDrawerExpand(node.id);
-                      }}
-                      aria-label={isNodeExpanded ? 'Collapse subtasks' : 'Expand subtasks'}
-                      className="w-10 h-9 rounded-xl flex items-center justify-center text-white/40 active:text-white active:bg-white/10 transition-colors shrink-0"
-                    >
-                      <ChevronRight
-                        className={`w-4 h-4 transition-transform duration-200 ${
-                          isNodeExpanded ? 'rotate-90 text-white/80' : ''
-                        }`}
-                      />
-                    </button>
-                  ) : (
-                    <span className="w-6 h-9 flex items-center justify-center shrink-0">
-                      <span className="w-1.5 h-1.5 rounded-full bg-white/25" />
-                    </span>
-                  )}
-                </div>
+                {/* Tap row: expand/collapse nested subtasks (or open leaf task if no subtasks) */}
                 <div
                   onClick={() => {
-                    onSelectListAndDrillDown(listId, node.id);
-                    setIsListsOpen(false);
-                    setIsListsFullscreen(false);
+                    if (hasChildren) {
+                      toggleDrawerExpand(node.id);
+                    } else {
+                      onSelectListAndDrillDown(listId, node.id);
+                      setIsListsOpen(false);
+                      setIsListsFullscreen(false);
+                    }
                   }}
-                  className="flex items-center justify-between flex-1 min-w-0 py-2 cursor-pointer active:text-white"
+                  className="flex items-center gap-1.5 flex-1 min-w-0 py-2.5 pr-2 cursor-pointer active:text-white transition-colors"
                 >
+                  <LShapeIcon className="w-3 h-3 text-white/30 shrink-0" />
+                  {hasChildren ? (
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 text-white/35 shrink-0 transition-transform duration-200 ${
+                        isNodeExpanded ? 'rotate-90 text-white/75' : ''
+                      }`}
+                    />
+                  ) : (
+                    <span className="w-1.5 h-1.5 rounded-full bg-white/25 shrink-0 ml-1 mr-0.5" />
+                  )}
                   <span
                     className={`text-sm font-normal truncate ${
                       node.completed ? 'line-through opacity-40' : ''
@@ -1745,11 +1727,27 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     {node.title}
                   </span>
                   {hasChildren && (
-                    <span className="text-[11px] font-sans font-light text-white/30 shrink-0 ml-2">
+                    <span className="text-[11px] font-sans font-light text-white/30 shrink-0 ml-1">
                       {children.length}
                     </span>
                   )}
                 </div>
+
+                {/* Dedicated Go-to-task arrow button */}
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectListAndDrillDown(listId, node.id);
+                    setIsListsOpen(false);
+                    setIsListsFullscreen(false);
+                  }}
+                  aria-label={`Open ${node.title}`}
+                  className="w-10 h-9 ml-1 rounded-xl flex items-center justify-center text-white/40 active:text-white active:bg-white/10 active:scale-90 transition-all shrink-0"
+                >
+                  <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+                </button>
               </div>
 
               {hasChildren && (
@@ -1779,6 +1777,92 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (subtasks.length === 0 && !hasInlineInput) return null;
 
     const subGroupKey = `subtasks-${parentTask.id}`;
+    const firstCompletedIdx = findFirstCompletedIndex(subtasks);
+
+    const renderAddSubtaskControl = () =>
+      hasInlineInput ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            commitInlineSubtaskIfAny('next-sibling');
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center gap-2.5 py-1.5 pr-2 animate-task-in"
+          style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
+        >
+          <LShapeIcon className="w-3.5 h-3.5 text-white/45 shrink-0" />
+          <div className="w-[18px] h-[18px] rounded-full border-[1.75px] border-white/40 shrink-0" />
+          <input
+            id={`mobile-inline-subtask-${parentTask.id}`}
+            type="text"
+            enterKeyHint="enter"
+            autoFocus
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            value={inlineSubtaskText}
+            onChange={(e) => {
+              inlineSubtaskTextRef.current = e.target.value;
+              setInlineSubtaskText(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.keyCode === 13) {
+                e.preventDefault();
+                e.stopPropagation();
+                commitInlineSubtaskIfAny(e.shiftKey ? 'child' : 'next-sibling');
+              } else if (e.key === 'Escape') {
+                e.stopPropagation();
+                setInlineSubtaskText('');
+                inlineSubtaskTextRef.current = '';
+                inlineSubtaskParentRef.current = null;
+                setInlineSubtaskParentId(null);
+              }
+            }}
+            onBlur={() => {
+              if (Date.now() < keepSubtaskFocusUntilRef.current) {
+                const el = document.getElementById(`mobile-inline-subtask-${parentTask.id}`) as HTMLInputElement | null;
+                if (el) {
+                  el.focus({ preventScroll: true });
+                  scrollElementIntoView(el);
+                }
+                return;
+              }
+              commitInlineSubtaskIfAny('close');
+            }}
+            placeholder="New subtask..."
+            className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[0.9375rem] leading-6 py-0.5 focus:outline-none tracking-[0.018em]"
+          />
+          <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
+            Add
+          </button>
+          {inlineSubtaskText.trim().length > 0 && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => commitInlineSubtaskIfAny('child')}
+              title="Save and add nested subtask"
+              className="p-1 text-white/50 active:text-white shrink-0"
+            >
+              <CornerDownRight className="w-4 h-4" />
+            </button>
+          )}
+        </form>
+      ) : isExpanded && subtasks.length > 0 ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            openInlineSubtaskInput(parentTask.id);
+          }}
+          style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
+          aria-label="Add new subtask"
+          className="w-full flex items-center gap-2.5 py-2 pr-3 text-white/30 active:text-white/75 active:scale-[0.99] transition-all"
+        >
+          <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+          <div className="flex-1 h-[1px] bg-white/12" />
+        </button>
+      ) : null;
 
     return (
       <div
@@ -1793,6 +1877,9 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const hasChildren = !isDivider && (st.subtasks || []).length > 0;
             const hasChildInput = !isDivider && inlineSubtaskParentId === st.id;
             const isActionsOpen = activeActionTaskId === st.id;
+            const isCompleting = Boolean(completingTaskIds?.has(st.id));
+            const isUnchecking = Boolean(uncheckingTaskIds?.has(st.id));
+            const visualCompleted = isUnchecking ? false : st.completed || isCompleting;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === st.id;
             const dropPlacement =
@@ -1802,7 +1889,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               dragState.treeDropTarget.taskId === st.id
                 ? dragState.treeDropTarget.placement
                 : null;
-            const showAutoCompletedDivider = shouldRenderAutoCompletedDivider(subtasks, subIndex);
+            const isAtCompletedSplit = firstCompletedIdx === subIndex;
+            const showAutoCompletedDivider =
+              shouldRenderAutoCompletedDivider(subtasks, subIndex) &&
+              !(isAtCompletedSplit && !hasInlineInput && isExpanded && subtasks.length > 0);
 
             if (isDivider) {
               const dividerLabel = getDividerLabel(st);
@@ -1939,10 +2029,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             return (
               <div
                 key={st.id}
-                className={`flex flex-col relative mx-0.5 ${
+                className={`flex flex-col relative mx-0.5 animate-task-in ${
                   isBeingDragged ? 'opacity-30' : ''
                 }`}
               >
+                {/* When split into active & completed subtasks, keep Add Subtask right above completed subtasks! */}
+                {isAtCompletedSplit && renderAddSubtaskControl()}
                 {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
                 {showAutoCompletedDivider && (
                   <div
@@ -1997,12 +2089,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           e.stopPropagation();
                           onToggleTaskComplete(st.id);
                         }}
-                        className={`w-5 h-5 rounded-full border-[1.75px] border-white/50 flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
-                          st.completed ? 'bg-white border-white text-black' : 'bg-transparent'
-                        }`}
+                        className={`relative w-5 h-5 rounded-full border-[1.75px] flex items-center justify-center shrink-0 transition-all duration-250 active:scale-90 ${
+                          visualCompleted
+                            ? 'bg-white/30 border-white/35 text-black/90'
+                            : 'border-white/50 bg-transparent'
+                        } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                       >
-                        {st.completed ? (
-                          <Check className="w-3 h-3 stroke-[3] animate-check-pop" />
+                        {isCompleting && (
+                          <span className="pointer-events-none absolute inset-0 rounded-full border border-white/45 animate-check-ring" />
+                        )}
+                        {visualCompleted ? (
+                          <AnimatedCheckIcon className="w-3 h-3" animate={isCompleting} />
                         ) : hasChildren ? (
                           <span className="w-2 h-2 rounded-full border-[1.25px] border-white/25 pointer-events-none" />
                         ) : null}
@@ -2029,8 +2126,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       />
                     ) : (
                       <span
-                        className={`text-[0.9375rem] font-normal break-words whitespace-normal leading-6 [word-spacing:0.12em] tracking-[0.018em] ${
-                          st.completed ? 'line-through text-white/30' : 'text-white/75'
+                        className={`text-[0.9375rem] font-normal break-words whitespace-normal leading-6 [word-spacing:0.12em] tracking-[0.018em] transition-all duration-300 ${
+                          visualCompleted ? 'line-through text-white/30' : 'text-white/75'
                         }`}
                       >
                         {st.title}
@@ -2065,10 +2162,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   </div>
                 </div>
 
-                {/* Uniform icon-only action toolbar for subtask (swipe Right->Left) */}
+                {/* Uniform icon-only action toolbar for subtask (double-tap) */}
                 {isActionsOpen && (
                   <div
-                    className="flex items-center justify-between gap-1.5 py-2 pb-2.5 pr-2 animate-app-in flex-wrap"
+                    className="flex items-center justify-between gap-1.5 py-2 pb-2.5 pr-2 animate-toolbar-in flex-wrap"
                     style={{ paddingLeft: `${Math.min(depth, 3) * 14 + 20}px` }}
                   >
                     <button
@@ -2177,103 +2274,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             );
           })}
 
-          {/* INLINE SUBTASK INPUT RIGHT AT TARGET POSITION (Enter -> next sibling subtask, blur -> auto-save!) */}
-          {hasInlineInput ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                commitInlineSubtaskIfAny('next-sibling');
-              }}
-              onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-2.5 py-1.5 pr-2 animate-app-in"
-              style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
-            >
-              <LShapeIcon className="w-3.5 h-3.5 text-white/45 shrink-0" />
-              <div className="w-[18px] h-[18px] rounded-full border-[1.75px] border-white/40 shrink-0" />
-              <input
-                id={`mobile-inline-subtask-${parentTask.id}`}
-                type="text"
-                enterKeyHint="enter"
-                autoFocus
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
-                value={inlineSubtaskText}
-                onChange={(e) => {
-                  inlineSubtaskTextRef.current = e.target.value;
-                  setInlineSubtaskText(e.target.value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.keyCode === 13) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    commitInlineSubtaskIfAny(e.shiftKey ? 'child' : 'next-sibling');
-                  } else if (e.key === 'Escape') {
-                    e.stopPropagation();
-                    setInlineSubtaskText('');
-                    inlineSubtaskTextRef.current = '';
-                    inlineSubtaskParentRef.current = null;
-                    setInlineSubtaskParentId(null);
-                  } else if (e.key === 'Backspace' && inlineSubtaskTextRef.current === '' && !e.repeat) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    inlineSubtaskTextRef.current = '';
-                    setInlineSubtaskText('');
-                    inlineSubtaskParentRef.current = null;
-                    setInlineSubtaskParentId(null);
-                    if (subtasks.length > 0) {
-                      startRenamingTaskAtEnd(subtasks[subtasks.length - 1]);
-                    }
-                  }
-                }}
-                onBlur={() => {
-                  if (Date.now() < keepSubtaskFocusUntilRef.current) {
-                    const el = document.getElementById(`mobile-inline-subtask-${parentTask.id}`) as HTMLInputElement | null;
-                    if (el) {
-                      el.focus({ preventScroll: true });
-                      scrollElementIntoView(el);
-                    }
-                    return;
-                  }
-                  commitInlineSubtaskIfAny('close');
-                }}
-                placeholder="New subtask..."
-                className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[0.9375rem] leading-6 py-0.5 focus:outline-none tracking-[0.018em]"
-              />
-              <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
-                Add
-              </button>
-              {inlineSubtaskText.trim().length > 0 && (
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => commitInlineSubtaskIfAny('child')}
-                  title="Save and add nested subtask"
-                  className="p-1 text-white/50 active:text-white shrink-0"
-                >
-                  <CornerDownRight className="w-4 h-4" />
-                </button>
-              )}
-            </form>
-          ) : (
-            isExpanded &&
-            subtasks.length > 0 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openInlineSubtaskInput(parentTask.id);
-                }}
-                style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
-                aria-label="Add new subtask"
-                className="w-full flex items-center gap-2.5 py-2 pr-3 text-white/30 active:text-white/75 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-                <div className="flex-1 h-[1px] bg-white/12" />
-              </button>
-            )
-          )}
+          {/* Inline subtask input / + button at bottom when there are no completed subtasks */}
+          {firstCompletedIdx === -1 && renderAddSubtaskControl()}
         </div>
       </div>
     );
@@ -2613,6 +2615,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const isRenaming = !isDivider && renamingTaskId === task.id;
             const hasSubtasks = !isDivider && (task.subtasks || []).length > 0;
             const isActionsOpen = activeActionTaskId === task.id;
+            const isCompleting = Boolean(completingTaskIds?.has(task.id));
+            const isUnchecking = Boolean(uncheckingTaskIds?.has(task.id));
+            const visualCompleted = isUnchecking ? false : task.completed || isCompleting;
+            const isExitingArchive =
+              !isDrilledDown &&
+              ((isCompleting && !task.completed) || (isUnchecking && task.completed));
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === task.id;
             const dropPlacement =
@@ -2744,8 +2752,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             return (
               <div
                 key={task.id}
-                className={`flex flex-col relative mx-0.5 ${
-                  isBeingDragged ? 'opacity-30' : ''
+                className={`flex flex-col relative mx-0.5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isBeingDragged
+                    ? 'opacity-30'
+                    : isExitingArchive
+                    ? 'opacity-0 translate-x-3 scale-[0.985]'
+                    : 'animate-task-in'
                 }`}
               >
                 {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
@@ -2789,12 +2801,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           e.stopPropagation();
                           onToggleTaskComplete(task.id);
                         }}
-                        className={`w-6 h-6 rounded-full border-2 border-white/55 flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
-                          task.completed ? 'bg-white border-white text-black' : 'bg-transparent'
-                        }`}
+                        className={`relative w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all duration-250 active:scale-90 ${
+                          visualCompleted
+                            ? 'bg-white/30 border-white/35 text-black/90'
+                            : 'border-white/55 bg-transparent'
+                        } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                       >
-                        {task.completed ? (
-                          <Check className="w-3.5 h-3.5 stroke-[3] animate-check-pop" />
+                        {isCompleting && (
+                          <span className="pointer-events-none absolute inset-0 rounded-full border border-white/45 animate-check-ring" />
+                        )}
+                        {visualCompleted ? (
+                          <AnimatedCheckIcon className="w-3.5 h-3.5" animate={isCompleting} />
                         ) : hasSubtasks ? (
                           <span className="w-2.5 h-2.5 rounded-full border-[1.5px] border-white/25 pointer-events-none" />
                         ) : null}
@@ -2822,8 +2839,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       />
                     ) : (
                       <span
-                        className={`text-[1.0625rem] leading-7 font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal ${
-                          task.completed ? 'line-through text-white/30' : 'text-white/85'
+                        className={`text-[1.0625rem] leading-7 font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal transition-all duration-300 ${
+                          visualCompleted ? 'line-through text-white/30' : 'text-white/85'
                         }`}
                       >
                         {task.title}
@@ -2858,9 +2875,9 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   </div>
                 </div>
 
-                {/* Uniform icon-only action toolbar for main task (swipe Right->Left) */}
+                {/* Uniform icon-only action toolbar for main task (double-tap) */}
                 {isActionsOpen && (
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-2 pb-2.5 animate-app-in flex-wrap">
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-2 pb-2.5 animate-toolbar-in flex-wrap">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -2985,7 +3002,21 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         )}
       </div>
 
-      {/* Bottom Minimal Auto-Save Task Input Bar (dimmer border, no placeholder text) */}
+      {/* Bottom Minimal Auto-Save Task Input Bar (hidden while typing inline subtask or renaming so keyboard doesn't pull it up!) */}
+      {(() => {
+        const showBottomDraftBar =
+          !isLockedCompletedView &&
+          !inlineSubtaskParentId &&
+          !renamingTaskId &&
+          !isRenamingHeader;
+        const hasAnyBottomUi =
+          showBottomDraftBar ||
+          (hasPendingUpdate && !updateBannerDismissed) ||
+          zoomToastPercent !== null ||
+          Boolean(actionToast) ||
+          Boolean(copiedTask && onPasteTask);
+        if (!hasAnyBottomUi) return null;
+        return (
       <div className="shrink-0 px-3.5 pt-1 pb-3 bg-black border-t border-white/[0.06] flex flex-col gap-1.5 relative">
         {/* In-App APK Auto-Update Banner (appears only when an update is available/downloading) */}
         {hasPendingUpdate && !updateBannerDismissed && (
@@ -3057,8 +3088,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           </div>
         )}
 
-        {/* Auto-saving bottom input pill (hidden in locked Completed archive root view) */}
-        {!isLockedCompletedView && (
+        {/* Auto-saving bottom input pill (hidden in locked Completed archive root view or while typing an inline subtask/rename) */}
+        {showBottomDraftBar && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -3107,6 +3138,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         </form>
         )}
       </div>
+        );
+      })()}
 
       {/* LEFT SWIPE DRAWER: 120fps GPU direct-DOM sliding — touch/drag works BOTH inside panel AND on backdrop outside! */}
       <div
@@ -3238,50 +3271,34 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         }`}
                       >
                         <div
-                          className={`flex items-center justify-between px-1.5 py-0.5 rounded-2xl transition-colors ${
+                          className={`flex items-center justify-between pl-2.5 pr-1 py-0.5 rounded-2xl transition-colors ${
                             isActive
                               ? 'bg-white/[0.07] text-white'
                               : 'text-white/60'
                           }`}
                         >
-                          {/* Dedicated spacious Expand/Collapse zone (physically separated from List navigation tap area) */}
-                          <div className="shrink-0 mr-2.5 flex items-center justify-center">
-                            {isLocked ? (
-                              <span className="w-11 h-10 flex items-center justify-center shrink-0">
-                                <CheckCircle2 className="w-4 h-4 text-white/45 shrink-0" strokeWidth={1.75} />
-                              </span>
-                            ) : hasChildItems ? (
-                              <button
-                                type="button"
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleDrawerExpand(list.id);
-                                }}
-                                className="w-11 h-10 rounded-xl flex items-center justify-center text-white/40 active:text-white active:bg-white/10 transition-colors shrink-0"
-                                aria-label={isListExpanded ? 'Collapse list' : 'Expand list'}
-                              >
-                                <ChevronRight
-                                  className={`w-[18px] h-[18px] transition-transform duration-200 ${
-                                    isListExpanded ? 'rotate-90 text-white/85' : ''
-                                  }`}
-                                />
-                              </button>
-                            ) : (
-                              <span className="w-11 h-10 shrink-0" />
-                            )}
-                          </div>
-
-                          {/* Separate List title tap area (opens list directly without colliding with collapse toggle) */}
+                          {/* Tap list row -> toggle collapse/expand tasks inside list! */}
                           <div
                             onClick={() => {
                               if (justDraggedRef.current || isRenaming || isConfirming) return;
-                              onSelectList(list.id);
-                              setIsListsOpen(false);
-                              setIsListsFullscreen(false);
+                              if (hasChildItems) {
+                                toggleDrawerExpand(list.id);
+                              }
                             }}
-                            className="flex items-center flex-1 min-w-0 py-2.5 pr-1 cursor-pointer active:text-white"
+                            className="flex items-center gap-2 flex-1 min-w-0 py-2.5 pr-2 cursor-pointer active:text-white transition-colors"
                           >
+                            {isLocked ? (
+                              <CheckCircle2 className="w-4 h-4 text-white/45 shrink-0" strokeWidth={1.75} />
+                            ) : hasChildItems ? (
+                              <ChevronRight
+                                className={`w-4 h-4 text-white/35 shrink-0 transition-transform duration-200 ${
+                                  isListExpanded ? 'rotate-90 text-white/80' : ''
+                                }`}
+                              />
+                            ) : (
+                              <span className="w-4 shrink-0" />
+                            )}
+
                             {isRenaming ? (
                               <input
                                 type="text"
@@ -3315,17 +3332,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                                 {list.name}
                               </span>
                             )}
+
+                            {!isRenaming && hasChildItems && (
+                              <span className="text-[11px] font-sans font-light text-white/30 shrink-0 tabular-nums">
+                                {listRootTasks.length}
+                              </span>
+                            )}
                           </div>
 
                           {!isRenaming && (
-                            <div className="flex items-center gap-1 shrink-0 ml-1.5 pr-1">
-                              {isLocked ? (
-                                listRootTasks.length > 0 && (
-                                  <span className="text-xs text-white/35 px-1">
-                                    {listRootTasks.length}
-                                  </span>
-                                )
-                              ) : isConfirming ? (
+                            <div className="flex items-center gap-1 shrink-0 ml-1">
+                              {isLocked ? null : isConfirming ? (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -3341,36 +3358,55 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                                 <>
                                   <button
                                     type="button"
+                                    onPointerDown={(e) => e.stopPropagation()}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setRenamingListId(list.id);
                                       setRenameListValue(list.name);
                                     }}
-                                    className="p-1 text-white/25 active:text-white"
+                                    className="p-1.5 text-white/25 active:text-white transition-colors"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
                                   {lists.filter((l) => !isCompletedList(l)).length > 1 && (
                                     <button
                                       type="button"
+                                      onPointerDown={(e) => e.stopPropagation()}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setConfirmDeleteListId(list.id);
                                         setTimeout(() => setConfirmDeleteListId(null), 3000);
                                       }}
-                                      className="p-1 text-white/25 active:text-white"
+                                      className="p-1.5 text-white/25 active:text-white transition-colors"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
                                   )}
                                 </>
                               )}
+
+                              {/* Dedicated Go-to-List arrow button: tapping this opens the list directly! */}
+                              <button
+                                type="button"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (justDraggedRef.current || isConfirming) return;
+                                  onSelectList(list.id);
+                                  setIsListsOpen(false);
+                                  setIsListsFullscreen(false);
+                                }}
+                                aria-label={`Open ${list.name}`}
+                                className="w-10 h-10 ml-1 rounded-xl flex items-center justify-center text-white/50 active:text-white active:bg-white/10 active:scale-90 transition-all shrink-0"
+                              >
+                                <ArrowRight className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                              </button>
                             </div>
                           )}
                         </div>
 
                         {/* Expandable nested sub-lists / tasks inside this List */}
-                        {!isLocked && hasChildItems && (
+                        {hasChildItems && (
                           <div
                             className={`accordion-wrapper ${
                               isListExpanded ? 'accordion-open pb-1' : 'accordion-closed'
@@ -3599,6 +3635,14 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             }}
             className="flex-1 overflow-y-auto flex flex-col px-4 py-4 cursor-text"
           >
+            {/* Subtle dimmed task stats auto-displayed at top of List Note (note tổng) */}
+            {!isTaskNoteMode && activeList && listStats && (
+              <div className="shrink-0 flex items-center gap-2 pb-2.5 mb-1 text-[0.72rem] font-normal text-white/30 select-none tabular-nums tracking-wide">
+                <span>{listStats.completed} completed</span>
+                <span className="text-white/15">·</span>
+                <span>{listStats.remaining} remaining</span>
+              </div>
+            )}
             <ObsidianEditor
               ref={noteEditorRef}
               content={noteContent}
@@ -3620,6 +3664,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 compact={false}
                 onAddAttachment={handleAddNoteAttachment}
                 onDeleteAttachment={handleDeleteNoteAttachment}
+                onNotify={onNotify}
               />
             </div>
           )}

@@ -12,6 +12,12 @@ interface MinTaskerNativePlugin {
   saveAttachment(options: { fileName: string; base64: string }): Promise<{ ok: boolean }>;
   readAttachment(options: { fileName: string }): Promise<{ found: boolean; base64?: string; mimeType?: string }>;
   deleteAttachment(options: { fileName: string }): Promise<{ ok: boolean }>;
+  downloadAttachment(options: {
+    fileName?: string;
+    suggestedName: string;
+    mimeType?: string;
+    dataUrl?: string;
+  }): Promise<{ ok: boolean; savedName?: string }>;
   openExternalUrl(options: { url: string }): Promise<{ ok: boolean }>;
   getAppVersion(): Promise<{ version: string }>;
   checkForUpdates(): Promise<{ status: string; version?: string; message?: string }>;
@@ -148,6 +154,16 @@ export function initNativeBridge(): void {
       }
     },
 
+    downloadAttachment: async (options) => {
+      try {
+        const res = await MinTaskerNative.downloadAttachment(options);
+        return { ok: Boolean(res?.ok), savedName: res?.savedName };
+      } catch (err) {
+        console.error('Android downloadAttachment error:', err);
+        return { ok: false };
+      }
+    },
+
     openExternalUrl: async (url: string) => {
       try {
         const res = await MinTaskerNative.openExternalUrl({ url });
@@ -189,9 +205,9 @@ export function initNativeBridge(): void {
     getAppVersion: async () => {
       try {
         const res = await MinTaskerNative.getAppVersion();
-        return res?.version || '1.0.19';
+        return res?.version || '1.0.20';
       } catch {
-        return '1.0.19';
+        return '1.0.20';
       }
     },
 
