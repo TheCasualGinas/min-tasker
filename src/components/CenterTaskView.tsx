@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
 import { saveTaskScrollTop } from '../utils/storage';
+import { consumeAndPlayTaskListFlip } from '../utils/flip';
 import {
   isDescendantOrSelf,
   DropPlacement,
@@ -12,7 +13,7 @@ import {
   findFirstCompletedIndex,
 } from '../utils/taskTree';
 
-// Animated monochrome SVG checkmark with smooth stroke draw
+// Animated monochrome SVG checkmark with exact pathLength=1 stroke draw
 export const AnimatedCheckIcon: React.FC<{ className?: string; animate?: boolean }> = ({
   className = 'w-3 h-3',
   animate = false,
@@ -26,7 +27,11 @@ export const AnimatedCheckIcon: React.FC<{ className?: string; animate?: boolean
     strokeLinecap="round"
     strokeLinejoin="round"
   >
-    <path d="M3.5 8.5L6.5 11.5L12.5 4.8" className={animate ? 'animate-check-draw' : ''} />
+    <path
+      d="M3.5 8.5L6.5 11.5L12.5 4.8"
+      pathLength={1}
+      className={animate ? 'animate-check-draw' : ''}
+    />
   </svg>
 );
 
@@ -73,6 +78,7 @@ interface CenterTaskViewProps {
   onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
   completingTaskIds?: Set<string>;
   uncheckingTaskIds?: Set<string>;
+  exitingTaskIds?: Set<string>;
   initialScrollTop?: number;
   isFocusMode?: boolean;
   isCenterMode?: boolean;
@@ -111,6 +117,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onExpandedTaskIdsChange,
   completingTaskIds,
   uncheckingTaskIds,
+  exitingTaskIds,
   initialScrollTop = 0,
   isFocusMode = false,
   isCenterMode = true,
@@ -519,6 +526,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       window.removeEventListener('resize', checkOverflow);
     };
   }, [tasks, expandedTaskIds, isCreatingTask, inlineSubtaskTaskId, isDrilledDown, onOverflowChange]);
+
+  // Play smooth FLIP vertical slide whenever tasks/subtasks reorder or archive/restore
+  useLayoutEffect(() => {
+    consumeAndPlayTaskListFlip(taskStreamRef.current);
+  }, [tasks]);
 
   // Restore saved scroll position once on startup & persist scrollTop on scroll/background/exit
   const streamScopeKey = `${activeListId || ''}::${currentDrilledTask?.id || ''}`;
@@ -1094,7 +1106,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           }
 
           return (
-            <div key={st.id} className="flex flex-col relative animate-task-in">
+            <div key={st.id} data-flip-id={st.id} className="flex flex-col relative animate-task-in">
               {/* When split into active & completed subtasks, keep Add Subtask right above completed subtasks! */}
               {isAtCompletedSplit && renderAddSubtaskControl()}
               {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
@@ -1172,7 +1184,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         e.stopPropagation();
                         onToggleTaskComplete(st.id);
                       }}
-                      className={`relative w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all duration-250 active:scale-85 ${
+                      className={`relative w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-[0.85] ${
                         visualCompleted
                           ? 'bg-white/30 border-white/35 text-black/90 hover:bg-white/40'
                           : 'border-white/45 hover:border-white bg-transparent'
@@ -1692,10 +1704,10 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             const isRenamingThisTask = !isDivider && renamingTaskId === task.id;
             const isCompleting = Boolean(completingTaskIds?.has(task.id));
             const isUnchecking = Boolean(uncheckingTaskIds?.has(task.id));
+            const isExiting = Boolean(exitingTaskIds?.has(task.id));
             const visualCompleted = isUnchecking ? false : task.completed || isCompleting;
-            const isExitingArchive =
-              !isDrilledDown &&
-              ((isCompleting && !task.completed) || (isUnchecking && task.completed));
+            const isExitingDown = isExiting && isCompleting;
+            const isExitingUp = isExiting && isUnchecking;
             const activeDropPlacement =
               dropTarget && 'taskId' in dropTarget && dropTarget.taskId === task.id
                 ? dropTarget.placement
@@ -1831,12 +1843,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             return (
               <div
                 key={task.id}
-                className={`task-item-row flex flex-col outline-none py-1 relative transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  isDraggingTask
-                    ? 'opacity-30'
-                    : isExitingArchive
-                    ? 'opacity-0 translate-x-3 scale-[0.985]'
-                    : 'animate-task-in'
+                data-flip-id={task.id}
+                className={`task-item-row flex flex-col outline-none py-1 relative ${
+                  isDraggingTask ? 'opacity-30' : 'animate-task-in'
                 }`}
               >
                 {/* When drilled-down subtasks are split, keep Add Subtask right above completed subtasks! */}
@@ -1853,7 +1862,16 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   <div className="h-[2px] bg-white/80 rounded-full mx-4 mb-1 pointer-events-none" />
                 )}
 
-                {/* Main Task Row: Individual drag & drop target so hovering subtasks never clashes with parent */}
+                {/* Main Task Row: Individual drag & drop target + smooth slide-down/up exit wrapper */}
+                <div
+                  className={`transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isExitingDown
+                      ? 'opacity-0 translate-y-4 pointer-events-none'
+                      : isExitingUp
+                      ? 'opacity-0 -translate-y-3 pointer-events-none'
+                      : 'opacity-100 translate-y-0'
+                  }`}
+                >
                 <div
                   data-slice-id={task.id}
                   data-slice-depth={0}
@@ -1914,7 +1932,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         }}
                         className={`relative ${
                           isCenterMode ? 'w-6 h-6 sm:w-7 sm:h-7' : 'w-4.5 h-4.5'
-                        } rounded-full border flex items-center justify-center shrink-0 transition-all duration-250 active:scale-85 ${
+                        } rounded-full border flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-[0.85] ${
                           visualCompleted
                             ? 'bg-white/30 border-white/35 text-black/90 hover:bg-white/40'
                             : 'border-white/50 hover:border-white bg-transparent'
@@ -2085,6 +2103,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
                 {/* Subtask Hierarchy with L-shape tree rendering */}
                 {renderSubtasks(task, 1)}
+                </div>
               </div>
             );
           });

@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
+import { consumeAndPlayTaskListFlip } from '../utils/flip';
 import {
   Trash2,
   FileText,
@@ -59,6 +60,7 @@ interface MobileShellProps {
   onDrawerExpandedIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
   completingTaskIds?: Set<string>;
   uncheckingTaskIds?: Set<string>;
+  exitingTaskIds?: Set<string>;
   initialScrollTop?: number;
   initialNoteSheetMode?: NoteSheetMode;
   initialListsOpen?: boolean;
@@ -141,6 +143,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onDrawerExpandedIdsChange,
   completingTaskIds,
   uncheckingTaskIds,
+  exitingTaskIds,
   initialScrollTop = 0,
   initialNoteSheetMode,
   initialListsOpen,
@@ -192,7 +195,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.20');
+  const [appVersion, setAppVersion] = useState<string>('1.0.21');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -614,6 +617,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       });
     }
   };
+
+  // Play smooth FLIP vertical slide whenever tasks/subtasks reorder or archive/restore
+  useLayoutEffect(() => {
+    consumeAndPlayTaskListFlip(taskStreamRef.current);
+  }, [scopeTasks]);
 
   // Restore saved scroll position once on startup & persist scrollTop on scroll/background/exit
   const streamScopeKey = `${activeListId || ''}::${currentDrilledTask?.id || ''}`;
@@ -2029,6 +2037,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             return (
               <div
                 key={st.id}
+                data-flip-id={st.id}
                 className={`flex flex-col relative mx-0.5 animate-task-in ${
                   isBeingDragged ? 'opacity-30' : ''
                 }`}
@@ -2089,7 +2098,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           e.stopPropagation();
                           onToggleTaskComplete(st.id);
                         }}
-                        className={`relative w-5 h-5 rounded-full border-[1.75px] flex items-center justify-center shrink-0 transition-all duration-250 active:scale-90 ${
+                        className={`relative w-5 h-5 rounded-full border-[1.75px] flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-90 ${
                           visualCompleted
                             ? 'bg-white/30 border-white/35 text-black/90'
                             : 'border-white/50 bg-transparent'
@@ -2617,10 +2626,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const isActionsOpen = activeActionTaskId === task.id;
             const isCompleting = Boolean(completingTaskIds?.has(task.id));
             const isUnchecking = Boolean(uncheckingTaskIds?.has(task.id));
+            const isExiting = Boolean(exitingTaskIds?.has(task.id));
             const visualCompleted = isUnchecking ? false : task.completed || isCompleting;
-            const isExitingArchive =
-              !isDrilledDown &&
-              ((isCompleting && !task.completed) || (isUnchecking && task.completed));
+            const isExitingDown = isExiting && isCompleting;
+            const isExitingUp = isExiting && isUnchecking;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === task.id;
             const dropPlacement =
@@ -2752,14 +2761,20 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             return (
               <div
                 key={task.id}
-                className={`flex flex-col relative mx-0.5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  isBeingDragged
-                    ? 'opacity-30'
-                    : isExitingArchive
-                    ? 'opacity-0 translate-x-3 scale-[0.985]'
-                    : 'animate-task-in'
+                data-flip-id={task.id}
+                className={`flex flex-col relative mx-0.5 ${
+                  isBeingDragged ? 'opacity-30' : 'animate-task-in'
                 }`}
               >
+                <div
+                  className={`transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isExitingDown
+                      ? 'opacity-0 translate-y-4 pointer-events-none'
+                      : isExitingUp
+                      ? 'opacity-0 -translate-y-3 pointer-events-none'
+                      : 'opacity-100 translate-y-0'
+                  }`}
+                >
                 {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
                 {showAutoCompletedDivider && (
                   <div className="flex items-center px-3 py-2 pointer-events-none select-none">
@@ -2801,7 +2816,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                           e.stopPropagation();
                           onToggleTaskComplete(task.id);
                         }}
-                        className={`relative w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all duration-250 active:scale-90 ${
+                        className={`relative w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-90 ${
                           visualCompleted
                             ? 'bg-white/30 border-white/35 text-black/90'
                             : 'border-white/55 bg-transparent'
@@ -2978,6 +2993,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
                 {/* Nested subtask hierarchy + inline subtask input */}
                 {renderSubtasks(task, 1)}
+                </div>
               </div>
             );
           })

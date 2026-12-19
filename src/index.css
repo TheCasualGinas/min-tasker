@@ -95,10 +95,10 @@
 
 @keyframes checkPop {
   0% {
-    transform: scale(0.75);
+    transform: scale(0.84);
   }
   55% {
-    transform: scale(1.14);
+    transform: scale(1.08);
   }
   100% {
     transform: scale(1);
@@ -107,8 +107,11 @@
 
 @keyframes checkDraw {
   0% {
-    stroke-dashoffset: 22;
-    opacity: 0.4;
+    stroke-dashoffset: 1;
+    opacity: 0.35;
+  }
+  20% {
+    opacity: 1;
   }
   100% {
     stroke-dashoffset: 0;
@@ -118,8 +121,8 @@
 
 @keyframes checkRing {
   0% {
-    transform: scale(0.85);
-    opacity: 0.65;
+    transform: scale(0.88);
+    opacity: 0.6;
   }
   100% {
     transform: scale(1.75);
@@ -142,14 +145,12 @@
   }
 }
 
-@keyframes taskEnter {
+@keyframes taskFadeIn {
   0% {
     opacity: 0;
-    transform: translateY(6px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -184,24 +185,26 @@
 }
 
 .animate-check-pop {
-  animation: checkPop 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: checkPop 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-check-draw {
-  stroke-dasharray: 22;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
   animation: checkDraw 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-check-ring {
-  animation: checkRing 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: checkRing 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-uncheck-pop {
   animation: uncheckPop 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Opacity-only enter animation so FLIP inline transform on [data-flip-id] rows is NEVER overridden! */
 .animate-task-in {
-  animation: taskEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: taskFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-toolbar-in {

@@ -53,6 +53,7 @@ import {
   computeListTaskStats,
 } from './utils/taskTree';
 import { playCompleteSound, playUncheckSound } from './utils/sound';
+import { prepareTaskListFlip, clearPendingTaskListFlip } from './utils/flip';
 
 // Stealth bottom-left controls: Folder switcher icon above Version text (hidden by default, visible on hover)
 interface BottomLeftCornerControlsProps {
@@ -66,7 +67,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.20');
+  const [version, setVersion] = useState<string>('1.0.21');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -434,46 +435,57 @@ export const App: React.FC = () => {
   const [actionToast, setActionToast] = useState<string | null>(null);
   const actionToastTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Transient animation states for silky task complete & uncheck feedback across PC and Mobile
+  // Transient animation states for silky 3-phase task complete & uncheck choreography:
+  // 1) Draw checkmark + brief pause in place (completingTaskIds / uncheckingTaskIds)
+  // 2) Smooth slide-down/up fade exit for archived/restored root tasks (exitingTaskIds)
+  // 3) FLIP smooth vertical slide for all reordered/remaining tasks!
   const [completingTaskIds, setCompletingTaskIds] = useState<Set<string>>(new Set());
   const completingTaskIdsRef = useRef(completingTaskIds);
   completingTaskIdsRef.current = completingTaskIds;
   const [uncheckingTaskIds, setUncheckingTaskIds] = useState<Set<string>>(new Set());
   const uncheckingTaskIdsRef = useRef(uncheckingTaskIds);
   uncheckingTaskIdsRef.current = uncheckingTaskIds;
+  const [exitingTaskIds, setExitingTaskIds] = useState<Set<string>>(new Set());
+  const exitingTaskIdsRef = useRef(exitingTaskIds);
+  exitingTaskIdsRef.current = exitingTaskIds;
   const animTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
-  const flashTaskAnimation = (
-    kind: 'complete' | 'uncheck',
-    taskId: string,
-    durationMs: number,
-    onDone?: () => void
-  ) => {
-    const key = `${kind}:${taskId}`;
+  const cancelTaskAnim = (taskId: string) => {
+    for (const prefix of ['complete:', 'uncheck:', 'exit:']) {
+      const key = `${prefix}${taskId}`;
+      const existing = animTimersRef.current.get(key);
+      if (existing) {
+        clearTimeout(existing);
+        animTimersRef.current.delete(key);
+      }
+    }
+    setCompletingTaskIds((prev) => {
+      if (!prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.delete(taskId);
+      return next;
+    });
+    setUncheckingTaskIds((prev) => {
+      if (!prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.delete(taskId);
+      return next;
+    });
+    setExitingTaskIds((prev) => {
+      if (!prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.delete(taskId);
+      return next;
+    });
+  };
+
+  const scheduleAnimTimer = (key: string, delayMs: number, fn: () => void) => {
     const existing = animTimersRef.current.get(key);
     if (existing) clearTimeout(existing);
-    if (kind === 'complete') {
-      setCompletingTaskIds((prev) => new Set(prev).add(taskId));
-    } else {
-      setUncheckingTaskIds((prev) => new Set(prev).add(taskId));
-    }
     const timer = setTimeout(() => {
       animTimersRef.current.delete(key);
-      if (kind === 'complete') {
-        setCompletingTaskIds((prev) => {
-          const next = new Set(prev);
-          next.delete(taskId);
-          return next;
-        });
-      } else {
-        setUncheckingTaskIds((prev) => {
-          const next = new Set(prev);
-          next.delete(taskId);
-          return next;
-        });
-      }
-      onDone?.();
-    }, durationMs);
+      fn();
+    }, delayMs);
     animTimersRef.current.set(key, timer);
   };
 
@@ -1421,9 +1433,21 @@ export const App: React.FC = () => {
   };
 
   const handleToggleTaskComplete = (taskId: string) => {
-    if (completingTaskIdsRef.current.has(taskId) || uncheckingTaskIdsRef.current.has(taskId)) {
+    // Ignore taps once a root task has entered its final slide-out exit phase
+    if (exitingTaskIdsRef.current.has(taskId)) return;
+
+    // Clicking again during the brief draw+pause window cleanly cancels the pending toggle
+    if (completingTaskIdsRef.current.has(taskId)) {
+      cancelTaskAnim(taskId);
+      playUncheckSound();
       return;
     }
+    if (uncheckingTaskIdsRef.current.has(taskId)) {
+      cancelTaskAnim(taskId);
+      playCompleteSound();
+      return;
+    }
+
     const currentTasks = tasksRef.current;
     const targetTask = findTaskById(currentTasks, taskId);
     if (!targetTask || isDividerTask(targetTask)) return;
@@ -1438,60 +1462,109 @@ export const App: React.FC = () => {
       playUncheckSound();
     }
 
-    // Subtask: cascades down, sorts completed subtasks below active ones, and bubbles completion up to parent(s).
-    // When every real subtask is completed all the way up to the main task, the main task auto-completes (and archives to Completed)!
+    // 1) SUBTASK: Draw checkmark & pause briefly IN PLACE (no jump!), then FLIP-slide smoothly to completed/active section!
     if (isSubtask && ctx && ctx.parentId) {
-      recordLastEditedTask(taskId);
-      takeSnapshot();
-      const result = toggleSubtaskAndSyncAncestors(currentTasks, taskId, nextCompleted);
-      flashTaskAnimation(nextCompleted ? 'complete' : 'uncheck', taskId, 340);
-
-      if (result.rootCompletedChanged && result.rootTask) {
-        if (result.rootTask.completed && !isCompletedList(result.rootTask.listId)) {
-          setTasks(result.tasks);
-          const rootId = result.rootTask.id;
-          flashTaskAnimation('complete', rootId, 280, () => {
-            const latestRoot = findTaskById(tasksRef.current, rootId);
-            if (latestRoot && latestRoot.completed && !isCompletedList(latestRoot.listId)) {
-              archiveRootTaskToCompleted(
-                tasksRef.current,
-                latestRoot,
-                'All subtasks done · Moved to Completed'
-              );
-            }
-          });
-          return;
-        }
-        if (!result.rootTask.completed && isCompletedList(result.rootTask.listId)) {
-          restoreRootTaskFromCompleted(result.tasks, result.rootTask, {
-            followRestoredTask: drillDownPathRef.current.length > 0,
-          });
-          return;
-        }
+      if (nextCompleted) {
+        setCompletingTaskIds((prev) => new Set(prev).add(taskId));
+      } else {
+        setUncheckingTaskIds((prev) => new Set(prev).add(taskId));
       }
 
-      setTasks(result.tasks);
-      return;
-    }
+      const pauseMs = nextCompleted ? 390 : 240;
+      scheduleAnimTimer(`${nextCompleted ? 'complete' : 'uncheck'}:${taskId}`, pauseMs, () => {
+        // Clear pending animation flag
+        if (nextCompleted) {
+          setCompletingTaskIds((prev) => {
+            const next = new Set(prev);
+            next.delete(taskId);
+            return next;
+          });
+        } else {
+          setUncheckingTaskIds((prev) => {
+            const next = new Set(prev);
+            next.delete(taskId);
+            return next;
+          });
+        }
 
-    // Main task marked COMPLETED inside a normal list -> play completion animation then move to Completed list
-    if (nextCompleted && !isCompletedList(targetTask.listId)) {
-      flashTaskAnimation('complete', taskId, 270, () => {
-        const latest = findTaskById(tasksRef.current, taskId);
-        if (!latest || isCompletedList(latest.listId)) return;
+        const latestTasks = tasksRef.current;
+        const latestTarget = findTaskById(latestTasks, taskId);
+        if (!latestTarget || isDividerTask(latestTarget) || latestTarget.completed === nextCompleted) {
+          return;
+        }
+
+        // Snapshot exact DOM positions right BEFORE state reorder so FLIP slides rows smoothly!
+        prepareTaskListFlip(taskId);
+        recordLastEditedTask(taskId);
         takeSnapshot();
-        archiveRootTaskToCompleted(tasksRef.current, latest, 'Moved to Completed');
+        const result = toggleSubtaskAndSyncAncestors(latestTasks, taskId, nextCompleted);
+
+        if (result.rootCompletedChanged && result.rootTask) {
+          if (result.rootTask.completed && !isCompletedList(result.rootTask.listId)) {
+            setTasks(result.tasks);
+            const rootId = result.rootTask.id;
+            setCompletingTaskIds((prev) => new Set(prev).add(rootId));
+            // Pause briefly on newly completed parent, then smoothly slide-down & archive
+            scheduleAnimTimer(`complete:${rootId}`, 380, () => {
+              setExitingTaskIds((prev) => new Set(prev).add(rootId));
+              scheduleAnimTimer(`exit:${rootId}`, 260, () => {
+                cancelTaskAnim(rootId);
+                const latestRoot = findTaskById(tasksRef.current, rootId);
+                if (latestRoot && latestRoot.completed && !isCompletedList(latestRoot.listId)) {
+                  prepareTaskListFlip();
+                  archiveRootTaskToCompleted(
+                    tasksRef.current,
+                    latestRoot,
+                    'All subtasks done · Moved to Completed'
+                  );
+                }
+              });
+            });
+            return;
+          }
+          if (!result.rootTask.completed && isCompletedList(result.rootTask.listId)) {
+            restoreRootTaskFromCompleted(result.tasks, result.rootTask, {
+              followRestoredTask: drillDownPathRef.current.length > 0,
+            });
+            return;
+          }
+        }
+
+        setTasks(result.tasks);
       });
       return;
     }
 
-    // Main task UNTICKED inside Completed list -> play uncheck animation then restore to original list (preserving completed subtasks!)
+    // 2) MAIN TASK COMPLETED in normal list: Draw checkmark in place -> pause -> smooth slide down -> archive + FLIP siblings up!
+    if (nextCompleted && !isCompletedList(targetTask.listId)) {
+      setCompletingTaskIds((prev) => new Set(prev).add(taskId));
+      scheduleAnimTimer(`complete:${taskId}`, 380, () => {
+        setExitingTaskIds((prev) => new Set(prev).add(taskId));
+        scheduleAnimTimer(`exit:${taskId}`, 260, () => {
+          cancelTaskAnim(taskId);
+          const latest = findTaskById(tasksRef.current, taskId);
+          if (!latest || isCompletedList(latest.listId)) return;
+          prepareTaskListFlip();
+          takeSnapshot();
+          archiveRootTaskToCompleted(tasksRef.current, latest, 'Moved to Completed');
+        });
+      });
+      return;
+    }
+
+    // 3) MAIN TASK UNTICKED in Completed list: Uncheck spring in place -> smooth slide up -> restore (preserving subtasks) + FLIP siblings up!
     if (!nextCompleted && isCompletedList(targetTask.listId)) {
-      flashTaskAnimation('uncheck', taskId, 230, () => {
-        const latest = findTaskById(tasksRef.current, taskId);
-        if (!latest || !isCompletedList(latest.listId)) return;
-        takeSnapshot();
-        restoreRootTaskFromCompleted(tasksRef.current, latest);
+      setUncheckingTaskIds((prev) => new Set(prev).add(taskId));
+      scheduleAnimTimer(`uncheck:${taskId}`, 220, () => {
+        setExitingTaskIds((prev) => new Set(prev).add(taskId));
+        scheduleAnimTimer(`exit:${taskId}`, 240, () => {
+          cancelTaskAnim(taskId);
+          const latest = findTaskById(tasksRef.current, taskId);
+          if (!latest || !isCompletedList(latest.listId)) return;
+          prepareTaskListFlip();
+          takeSnapshot();
+          restoreRootTaskFromCompleted(tasksRef.current, latest);
+        });
       });
       return;
     }
@@ -1499,7 +1572,6 @@ export const App: React.FC = () => {
     // Fallback toggle
     recordLastEditedTask(taskId);
     takeSnapshot();
-    flashTaskAnimation(nextCompleted ? 'complete' : 'uncheck', taskId, 320);
     setTasks((prev) =>
       updateTaskInTree(prev, taskId, (t) => setSubtreeCompleted(t, nextCompleted))
     );
@@ -1639,6 +1711,7 @@ export const App: React.FC = () => {
     if (!isDividerTask(existing)) {
       recordLastEditedTask(taskId);
     }
+    prepareTaskListFlip(taskId);
     takeSnapshot();
     setTasks((prev) => {
       const updated = updateTaskInTree(prev, taskId, (t) => ({ ...t, title: newTitle }));
@@ -1761,6 +1834,7 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteTask = (taskId: string, nextSelectedTaskId?: string | null) => {
+    prepareTaskListFlip();
     takeSnapshot();
     const curSelected = selectedTaskIdRef.current;
     const curDrill = drillDownPathRef.current;
@@ -1844,6 +1918,7 @@ export const App: React.FC = () => {
     if (!draggedId || !targetId || draggedId === targetId) return;
     if (isDescendantOrSelf(tasksRef.current, draggedId, targetId)) return;
     const draggedObj = findTaskById(tasksRef.current, draggedId);
+    prepareTaskListFlip(draggedId);
     takeSnapshot();
     const movedTree = moveTaskRelativeInTree(tasksRef.current, draggedId, targetId, placement);
     const destPath = findTaskPath(movedTree, draggedId);
@@ -2015,6 +2090,7 @@ export const App: React.FC = () => {
   };
 
   const handleSelectList = (listId: string) => {
+    clearPendingTaskListFlip();
     setActiveListId(listId);
     setDrillDownPath([]);
     setSelectedTaskId(null);
@@ -2131,6 +2207,7 @@ export const App: React.FC = () => {
 
   // Drill-down navigation: resolve full ancestor path down to taskId
   const handleDrillDown = (taskId: string) => {
+    clearPendingTaskListFlip();
     const fullPath = findTaskPath(tasks, taskId);
     if (fullPath && fullPath.length > 0) {
       setDrillDownPath(fullPath.map((t) => t.id));
@@ -2229,6 +2306,7 @@ export const App: React.FC = () => {
           onExpandedTaskIdsChange={setExpandedTaskIds}
           completingTaskIds={completingTaskIds}
           uncheckingTaskIds={uncheckingTaskIds}
+          exitingTaskIds={exitingTaskIds}
           initialScrollTop={initialView.taskScrollTop}
           isFocusMode={isFocusMode}
           isCenterMode={isCenter}
@@ -2340,6 +2418,7 @@ export const App: React.FC = () => {
           onDrawerExpandedIdsChange={setDrawerExpandedIds}
           completingTaskIds={completingTaskIds}
           uncheckingTaskIds={uncheckingTaskIds}
+          exitingTaskIds={exitingTaskIds}
           initialScrollTop={initialView.taskScrollTop}
           initialNoteSheetMode={initialView.mobileNoteSheetMode}
           initialListsOpen={initialView.mobileListsOpen}
