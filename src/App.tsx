@@ -22,8 +22,13 @@ import {
 } from './utils/storage';
 import {
   COMPLETED_LIST_ID,
+  PINNED_LIST_NAME,
   isCompletedList,
+  isPinnedList,
   ensureCompletedList,
+  collectPinnedTasks,
+  collectPinnedTasksInNodes,
+  groupPinnedTasksByList,
   isDividerTask,
   createDivider,
   formatTimestamp,
@@ -67,7 +72,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.24');
+  const [version, setVersion] = useState<string>('1.0.25');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -398,6 +403,29 @@ export const App: React.FC = () => {
     });
   };
 
+  // Per-scope "Pinned" top section collapsed state (default open; persisted across restarts)
+  const [collapsedPinnedScopes, setCollapsedPinnedScopes] = useState<Set<string>>(
+    () =>
+      new Set(
+        Array.isArray(initialView.collapsedPinnedScopes)
+          ? initialView.collapsedPinnedScopes.filter((id): id is string => typeof id === 'string')
+          : []
+      )
+  );
+
+  const handleTogglePinnedCollapsed = (scopeKey: string) => {
+    setCollapsedPinnedScopes((prev) => {
+      const next = new Set(prev);
+      if (next.has(scopeKey)) next.delete(scopeKey);
+      else next.add(scopeKey);
+      return next;
+    });
+  };
+
+  // Momentary highlight when jumping to a pinned task's exact origin position
+  const [locatedTaskId, setLocatedTaskId] = useState<string | null>(null);
+  const locateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // 3-Panel Swapping Carousel (validated permutation restored from saved view)
   const initialPanels = (() => {
     const valid: PanelSlot[] = ['tasks', 'notes', 'lists'];
@@ -682,7 +710,10 @@ export const App: React.FC = () => {
     if (normalizedLists.length > 0) {
       setLists(normalizedLists);
       const currentActive = activeListIdRef.current;
-      if (!keepCurrentList || !normalizedLists.some((l) => l.id === currentActive)) {
+      if (
+        !keepCurrentList ||
+        (!isPinnedList(currentActive) && !normalizedLists.some((l) => l.id === currentActive))
+      ) {
         const firstNormal = normalizedLists.find((l) => !isCompletedList(l));
         setActiveListId(firstNormal ? firstNormal.id : normalizedLists[0].id);
       }
@@ -794,7 +825,7 @@ export const App: React.FC = () => {
   // Ensure activeList always points to a valid list (only after disk vault finishes loading!)
   useEffect(() => {
     if (vaultStatus !== 'ready' || !isDiskHydratedRef.current) return;
-    if (lists.length > 0 && !lists.some((l) => l.id === activeListId)) {
+    if (lists.length > 0 && !isPinnedList(activeListId) && !lists.some((l) => l.id === activeListId)) {
       const firstNormal = lists.find((l) => !isCompletedList(l));
       setActiveListId(firstNormal ? firstNormal.id : lists[0].id);
     }
@@ -810,6 +841,7 @@ export const App: React.FC = () => {
       expandedTaskIds: Array.from(expandedTaskIds),
       drawerExpandedIds: Array.from(drawerExpandedIds),
       collapsedCompletedIds: Array.from(collapsedCompletedIds),
+      collapsedPinnedScopes: Array.from(collapsedPinnedScopes),
       centerPanel,
       leftPanel,
       rightPanel,
@@ -825,6 +857,7 @@ export const App: React.FC = () => {
     expandedTaskIds,
     drawerExpandedIds,
     collapsedCompletedIds,
+    collapsedPinnedScopes,
     centerPanel,
     leftPanel,
     rightPanel,
@@ -1282,8 +1315,13 @@ export const App: React.FC = () => {
   };
 
   // Active list name
-  const activeList = lists.find((l) => l.id === activeListId);
-  const activeListName = activeList ? activeList.name : 'Tasks';
+  const isPinnedView = isPinnedList(activeListId) && drillDownPath.length === 0;
+  const activeList = isPinnedList(activeListId) ? undefined : lists.find((l) => l.id === activeListId);
+  const activeListName = isPinnedList(activeListId)
+    ? PINNED_LIST_NAME
+    : activeList
+    ? activeList.name
+    : 'Tasks';
 
   // Resolved Task objects for drillDownPath
   const drillDownTasks: Task[] = drillDownPath
@@ -1313,7 +1351,23 @@ export const App: React.FC = () => {
   // If at root: tasks of activeListId.
   const currentScopeTasks = currentParentTask
     ? (currentParentTask.subtasks || [])
+    : isPinnedList(activeListId)
+    ? []
     : tasks.filter((t) => t.listId === activeListId);
+
+  // Aggregated Pinned entries (for Lists sidebar Pinned view + top Pinned section of current list/drilled task)
+  const allPinnedEntries = collectPinnedTasks(tasks, lists);
+  const pinnedListGroups = groupPinnedTasksByList(allPinnedEntries, lists);
+  const currentScopePinnedEntries =
+    isPinnedView || isCompletedList(activeListId)
+      ? []
+      : currentParentTask
+      ? collectPinnedTasksInNodes(
+          currentParentTask.subtasks || [],
+          currentParentTask.listId,
+          activeListName
+        )
+      : collectPinnedTasksInNodes(currentScopeTasks, activeListId, activeListName);
 
   // Selected task for notes:
   // Dividers cannot hold notes, so selecting a divider falls back cleanly to currentParentTask / activeList.
@@ -1606,7 +1660,7 @@ export const App: React.FC = () => {
     placement: 'before' | 'after' | 'end' = 'after'
   ) => {
     const curListId = activeListIdRef.current;
-    if (isCompletedList(curListId)) return;
+    if (isCompletedList(curListId) || isPinnedList(curListId)) return;
 
     takeSnapshot();
     if (targetTaskId && (placement === 'before' || placement === 'after')) {
@@ -1635,12 +1689,13 @@ export const App: React.FC = () => {
   // Requirement: Task mới sẽ luôn ở dưới task cũ (appended to bottom)
   // If adding a new subtask inside a task that is currently in Completed, auto-pull it up to its old list (or recreate that list)!
   const handleAddTask = (title: string, addSubtaskImmediately = false) => {
+    if (!currentParentTask && isPinnedList(activeListId)) return;
     takeSnapshot();
     if (currentParentTask) {
-      const newSubtask = createEmptyTask(title, activeListId);
-      lastEditedRootTaskIdRef.current = newSubtask.id;
       const parentPath = findTaskPath(tasksRef.current, currentParentTask.id);
       const rootBefore = parentPath && parentPath.length > 0 ? parentPath[0] : null;
+      const newSubtask = createEmptyTask(title, rootBefore?.listId || activeListId);
+      lastEditedRootTaskIdRef.current = newSubtask.id;
       const updated = addSubtaskAndSyncAncestors(tasksRef.current, currentParentTask.id, newSubtask);
 
       if (rootBefore && isCompletedList(rootBefore.listId)) {
@@ -1698,9 +1753,9 @@ export const App: React.FC = () => {
   ) => {
     recordLastEditedTask(parentTaskId);
     takeSnapshot();
-    const newSubtask = createEmptyTask(title, activeListId);
     const parentPath = findTaskPath(tasksRef.current, parentTaskId);
     const rootBefore = parentPath && parentPath.length > 0 ? parentPath[0] : null;
+    const newSubtask = createEmptyTask(title, rootBefore?.listId || activeListId);
     const updated = addSubtaskAndSyncAncestors(tasksRef.current, parentTaskId, newSubtask);
 
     if (rootBefore && isCompletedList(rootBefore.listId)) {
@@ -2021,6 +2076,7 @@ export const App: React.FC = () => {
     const selectedId = selectedTaskIdRef.current;
     const selectedObj = selectedId ? findTaskById(tasksRef.current, selectedId) : null;
     const resolvedListId = selectedObj?.listId || targetListId;
+    if (isPinnedList(resolvedListId)) return;
     const cloned = cloneTaskTreeWithNewIds(source, resolvedListId);
 
     takeSnapshot();
@@ -2131,9 +2187,85 @@ export const App: React.FC = () => {
     setSelectedTaskId(null);
   };
 
+  // Pin / Unpin any non-divider task or subtask
+  const handleTogglePinTask = (taskId: string) => {
+    const existing = findTaskById(tasksRef.current, taskId);
+    if (!existing || isDividerTask(existing) || isCompletedList(existing.listId)) return;
+    const nextPinned = !existing.pinned;
+    takeSnapshot();
+    setTasks((prev) =>
+      updateTaskInTree(prev, taskId, (t) => {
+        if (nextPinned) {
+          return { ...t, pinned: true, pinnedAt: new Date().toISOString() };
+        }
+        const { pinned: _p, pinnedAt: _pa, ...rest } = t;
+        return rest;
+      })
+    );
+    showActionToast(nextPinned ? 'Pinned' : 'Unpinned');
+  };
+
+  // Jump directly back to a pinned task's exact origin location (switches list, expands ancestors, scrolls & flashes)
+  const handleLocateTask = (taskId: string) => {
+    const fullPath = findTaskPath(tasksRef.current, taskId);
+    if (!fullPath || fullPath.length === 0) return;
+
+    const root = fullPath[0];
+    const target = fullPath[fullPath.length - 1];
+    const ancestorIds = fullPath.slice(0, -1).map((t) => t.id);
+
+    clearPendingTaskListFlip();
+
+    const curListId = activeListIdRef.current;
+    const curDrill = drillDownPathRef.current;
+    const isAlreadyInAncestorDrill =
+      curListId === root.listId &&
+      curDrill.length > 0 &&
+      curDrill.length <= ancestorIds.length &&
+      curDrill.every((id, idx) => ancestorIds[idx] === id);
+
+    if (curListId !== root.listId) {
+      setActiveListId(root.listId);
+    }
+    if (!isAlreadyInAncestorDrill) {
+      setDrillDownPath([]);
+    }
+
+    if (ancestorIds.length > 0) {
+      setExpandedTaskIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ancestorIds) next.add(id);
+        return next;
+      });
+      if (target.completed) {
+        setCollapsedCompletedIds((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const id of ancestorIds) {
+            if (next.has(id)) {
+              next.delete(id);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+    }
+
+    setSelectedTaskId(target.id);
+
+    if (locateTimerRef.current) clearTimeout(locateTimerRef.current);
+    setLocatedTaskId(target.id);
+    locateTimerRef.current = setTimeout(() => {
+      setLocatedTaskId(null);
+    }, 1500);
+
+    window.dispatchEvent(new CustomEvent('mintasker:locate-task', { detail: { taskId: target.id } }));
+  };
+
   // Requirement: Khi xoá 1 list, vị trí sẽ tự động nhảy lên list bên trên list bị xoá (Completed list cannot be deleted)
   const handleDeleteList = (listId: string) => {
-    if (isCompletedList(listId)) return;
+    if (isCompletedList(listId) || isPinnedList(listId)) return;
     takeSnapshot();
     const deletedIndex = lists.findIndex((l) => l.id === listId);
     const remaining = ensureCompletedList(lists.filter((l) => l.id !== listId));
@@ -2151,9 +2283,9 @@ export const App: React.FC = () => {
     }
   };
 
-  // Rename handlers (Completed list cannot be renamed)
+  // Rename handlers (Completed & Pinned lists cannot be renamed)
   const handleRenameList = (listId: string, newName: string) => {
-    if (isCompletedList(listId)) return;
+    if (isCompletedList(listId) || isPinnedList(listId)) return;
     takeSnapshot();
     setLists((prev) =>
       prev.map((l) => (l.id === listId ? { ...l, name: newName } : l))
@@ -2228,11 +2360,15 @@ export const App: React.FC = () => {
     setTasks((prev) => reorderTasksInTree(prev, parentTaskId, fromIndex, toIndex));
   };
 
-  // Drill-down navigation: resolve full ancestor path down to taskId
+  // Drill-down navigation: resolve full ancestor path down to taskId (and sync source list when invoked from Pinned view)
   const handleDrillDown = (taskId: string) => {
     clearPendingTaskListFlip();
-    const fullPath = findTaskPath(tasks, taskId);
+    const fullPath = findTaskPath(tasksRef.current, taskId);
     if (fullPath && fullPath.length > 0) {
+      const rootListId = fullPath[0].listId;
+      if (rootListId && rootListId !== activeListIdRef.current) {
+        setActiveListId(rootListId);
+      }
       setDrillDownPath(fullPath.map((t) => t.id));
     } else {
       setDrillDownPath((prev) => [...prev, taskId]);
@@ -2329,6 +2465,11 @@ export const App: React.FC = () => {
           onExpandedTaskIdsChange={setExpandedTaskIds}
           collapsedCompletedIds={collapsedCompletedIds}
           onToggleCompletedCollapsed={handleToggleCompletedCollapsed}
+          scopedPinnedEntries={currentScopePinnedEntries}
+          pinnedListGroups={pinnedListGroups}
+          collapsedPinnedScopes={collapsedPinnedScopes}
+          onTogglePinnedCollapsed={handleTogglePinnedCollapsed}
+          locatedTaskId={locatedTaskId}
           completingTaskIds={completingTaskIds}
           uncheckingTaskIds={uncheckingTaskIds}
           exitingTaskIds={exitingTaskIds}
@@ -2357,6 +2498,9 @@ export const App: React.FC = () => {
           onInsertDivider={handleInsertDivider}
           onCopyTask={handleCopyTask}
           onMoveTask={(taskId) => setMovingTaskId(taskId)}
+          onTogglePinTask={handleTogglePinTask}
+          onLocateTask={handleLocateTask}
+          onSelectList={handleSelectList}
         />
       );
     }
@@ -2366,6 +2510,9 @@ export const App: React.FC = () => {
           task={selectedTask}
           activeList={activeList || null}
           listStats={activeListStats}
+          isPinnedView={isPinnedView}
+          pinnedCount={allPinnedEntries.length}
+          pinnedListCount={pinnedListGroups.length}
           isTaskSelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
           isFocusMode={isFocusMode}
           isCenterMode={isCenter}
@@ -2388,6 +2535,7 @@ export const App: React.FC = () => {
           lists={lists}
           tasks={tasks}
           activeListId={activeListId}
+          pinnedCount={allPinnedEntries.length}
           selectedTaskId={selectedTaskId}
           searchQuery={searchQuery}
           isFocusMode={isFocusMode}
@@ -2443,6 +2591,12 @@ export const App: React.FC = () => {
           onDrawerExpandedIdsChange={setDrawerExpandedIds}
           collapsedCompletedIds={collapsedCompletedIds}
           onToggleCompletedCollapsed={handleToggleCompletedCollapsed}
+          scopedPinnedEntries={currentScopePinnedEntries}
+          pinnedListGroups={pinnedListGroups}
+          totalPinnedCount={allPinnedEntries.length}
+          collapsedPinnedScopes={collapsedPinnedScopes}
+          onTogglePinnedCollapsed={handleTogglePinnedCollapsed}
+          locatedTaskId={locatedTaskId}
           completingTaskIds={completingTaskIds}
           uncheckingTaskIds={uncheckingTaskIds}
           exitingTaskIds={exitingTaskIds}
@@ -2480,6 +2634,8 @@ export const App: React.FC = () => {
           onPasteTask={handlePasteTask}
           onClearCopiedTask={() => setCopiedTask(null)}
           onMoveTask={(taskId) => setMovingTaskId(taskId)}
+          onTogglePinTask={handleTogglePinTask}
+          onLocateTask={handleLocateTask}
           onUpdateTaskNotes={handleUpdateNotes}
           onUpdateListDescription={handleUpdateListDescription}
           onAddTaskAttachment={handleAddTaskAttachment}

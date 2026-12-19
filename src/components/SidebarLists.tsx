@@ -8,15 +8,17 @@ import {
   FileText,
   ArrowLeft,
   ArrowRight,
-  CheckCircle2
+  CheckCircle2,
+  Pin
 } from 'lucide-react';
 import { Task, TaskList } from '../types';
-import { flattenTasks, isCompletedList, isDividerTask } from '../utils/taskTree';
+import { flattenTasks, isCompletedList, isPinnedList, PINNED_LIST_ID, isDividerTask } from '../utils/taskTree';
 
 interface SidebarListsProps {
   lists: TaskList[];
   tasks: Task[];
   activeListId: string;
+  pinnedCount?: number;
   selectedTaskId: string | null;
   searchQuery: string;
   isFocusMode?: boolean;
@@ -36,6 +38,7 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
   lists,
   tasks,
   activeListId,
+  pinnedCount = 0,
   selectedTaskId,
   searchQuery,
   isFocusMode = false,
@@ -210,6 +213,43 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
       ) : (
         /* Draggable List Collections */
         <div className="overflow-y-auto space-y-1 pr-1 flex-1 min-h-[160px]">
+          {/* Dedicated Pinned view tab separated cleanly with a line below */}
+          <div
+            onClick={() => onSelectList(PINNED_LIST_ID)}
+            className={`group flex items-center justify-between rounded-xl transition-all cursor-pointer ${
+              isCenterMode ? 'px-4 py-2.5 text-base' : 'px-2 py-1.5 text-xs sm:text-sm'
+            } ${
+              isPinnedList(activeListId)
+                ? 'text-white bg-white/[0.06]'
+                : 'text-white/40 hover:text-white/80 font-normal'
+            }`}
+          >
+            <div className="flex items-start gap-2 flex-1 min-w-0 pr-1">
+              <div className={`flex items-center justify-center shrink-0 ${isCenterMode ? 'h-7' : 'h-5'}`}>
+                <Pin
+                  className={`w-3.5 h-3.5 transition-colors ${
+                    isPinnedList(activeListId)
+                      ? 'text-white'
+                      : 'text-white/40 group-hover:text-white/75'
+                  }`}
+                  strokeWidth={1.75}
+                />
+              </div>
+              <span
+                className={`break-words whitespace-normal ${isCenterMode ? 'text-base leading-7' : 'text-xs sm:text-sm leading-5'}`}
+                title="All pinned tasks"
+              >
+                Pinned
+              </span>
+            </div>
+            <div className={`flex items-center justify-center shrink-0 ${isCenterMode ? 'h-7' : 'h-5'}`}>
+              {pinnedCount > 0 && (
+                <span className="text-[11px] text-white/30 px-1 tabular-nums">{pinnedCount}</span>
+              )}
+            </div>
+          </div>
+          <div className="my-2 border-b border-white/15" />
+
           {lists.map((list, index) => {
             const isLocked = isCompletedList(list);
             const isActive = activeListId === list.id;

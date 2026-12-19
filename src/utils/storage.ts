@@ -59,6 +59,7 @@ export interface PersistedViewState {
   expandedTaskIds?: string[];
   drawerExpandedIds?: string[];
   collapsedCompletedIds?: string[];
+  collapsedPinnedScopes?: string[];
   centerPanel?: PersistedPanelSlot;
   leftPanel?: PersistedPanelSlot;
   rightPanel?: PersistedPanelSlot;
@@ -178,6 +179,10 @@ export function normalizeTask(t: any, defaultListId?: string): Task {
   };
   if (isDivider) base.type = 'divider';
   if (!isDivider) {
+    if (t?.pinned) {
+      base.pinned = true;
+      if (typeof t?.pinnedAt === 'string' && t.pinnedAt) base.pinnedAt = t.pinnedAt;
+    }
     const attachments = normalizeAttachments(t?.attachments);
     if (attachments.length > 0) base.attachments = attachments;
   }

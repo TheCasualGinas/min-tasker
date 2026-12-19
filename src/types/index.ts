@@ -20,6 +20,8 @@ export interface Task {
   subtasks: Task[];
   createdAt: string;
   type?: 'task' | 'divider';
+  pinned?: boolean;
+  pinnedAt?: string;
   originListId?: string;
   originListName?: string;
   originPath?: string[];

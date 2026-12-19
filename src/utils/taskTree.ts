@@ -2,11 +2,124 @@ import { Task, TaskList } from '../types';
 
 export const COMPLETED_LIST_ID = 'list-completed';
 export const COMPLETED_LIST_NAME = 'Completed';
+export const PINNED_LIST_ID = 'list-pinned';
+export const PINNED_LIST_NAME = 'Pinned';
 
 export function isCompletedList(listOrId: TaskList | string | null | undefined): boolean {
   if (!listOrId) return false;
   const id = typeof listOrId === 'string' ? listOrId : listOrId.id;
   return id === COMPLETED_LIST_ID;
+}
+
+export function isPinnedList(listOrId: TaskList | string | null | undefined): boolean {
+  if (!listOrId) return false;
+  const id = typeof listOrId === 'string' ? listOrId : listOrId.id;
+  return id === PINNED_LIST_ID;
+}
+
+export interface PinnedTaskEntry {
+  task: Task;
+  listId: string;
+  listName: string;
+  ancestorIds: string[];
+  ancestorTitles: string[];
+}
+
+export interface PinnedListGroup {
+  listId: string;
+  listName: string;
+  items: PinnedTaskEntry[];
+}
+
+/**
+ * Recursively collects all pinned non-divider tasks inside `nodes`, tracking relative parent paths.
+ */
+export function collectPinnedTasksInNodes(
+  nodes: Task[],
+  listId: string,
+  listName: string,
+  baseAncestorIds: string[] = [],
+  baseAncestorTitles: string[] = []
+): PinnedTaskEntry[] {
+  const result: PinnedTaskEntry[] = [];
+  const walk = (items: Task[], ancIds: string[], ancTitles: string[]) => {
+    for (const item of items) {
+      if (isDividerTask(item)) continue;
+      if (item.pinned) {
+        result.push({
+          task: item,
+          listId,
+          listName,
+          ancestorIds: ancIds,
+          ancestorTitles: ancTitles,
+        });
+      }
+      if (item.subtasks && item.subtasks.length > 0) {
+        walk(item.subtasks, [...ancIds, item.id], [...ancTitles, item.title]);
+      }
+    }
+  };
+  walk(nodes, baseAncestorIds, baseAncestorTitles);
+  return result;
+}
+
+/**
+ * Collects all pinned non-divider tasks across all active (non-Completed) lists in list order.
+ */
+export function collectPinnedTasks(allTasks: Task[], lists: TaskList[]): PinnedTaskEntry[] {
+  const result: PinnedTaskEntry[] = [];
+  const handledListIds = new Set<string>();
+
+  for (const list of lists) {
+    if (isCompletedList(list)) continue;
+    handledListIds.add(list.id);
+    const listRoots = allTasks.filter((t) => t.listId === list.id);
+    if (listRoots.length > 0) {
+      result.push(...collectPinnedTasksInNodes(listRoots, list.id, list.name));
+    }
+  }
+
+  // Fallback for any orphaned non-completed root tasks
+  for (const root of allTasks) {
+    if (isCompletedList(root.listId) || handledListIds.has(root.listId)) continue;
+    result.push(...collectPinnedTasksInNodes([root], root.listId, 'List'));
+  }
+
+  return result;
+}
+
+/**
+ * Groups pinned tasks by their source list in the canonical order of `lists`.
+ */
+export function groupPinnedTasksByList(
+  entries: PinnedTaskEntry[],
+  lists: TaskList[]
+): PinnedListGroup[] {
+  const map = new Map<string, PinnedListGroup>();
+  for (const entry of entries) {
+    let group = map.get(entry.listId);
+    if (!group) {
+      group = { listId: entry.listId, listName: entry.listName, items: [] };
+      map.set(entry.listId, group);
+    }
+    group.items.push(entry);
+  }
+
+  const ordered: PinnedListGroup[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    const g = map.get(list.id);
+    if (g && g.items.length > 0) {
+      ordered.push(g);
+      seen.add(list.id);
+    }
+  }
+  for (const [id, g] of map.entries()) {
+    if (!seen.has(id) && g.items.length > 0) {
+      ordered.push(g);
+    }
+  }
+  return ordered;
 }
 
 /**
@@ -515,6 +628,8 @@ export function cloneTaskTreeWithNewIds(task: Task, targetListId: string): Task 
     createdAt: new Date().toISOString(),
     subtasks: (task.subtasks || []).map((st) => cloneTaskTreeWithNewIds(st, targetListId)),
   };
+  delete cloned.pinned;
+  delete cloned.pinnedAt;
   if (Array.isArray(task.attachments) && task.attachments.length > 0) {
     cloned.attachments = task.attachments.map((att, i) => ({
       ...att,

@@ -467,6 +467,11 @@ public class MinTaskerNativePlugin extends Plugin {
                 out.put("type", "divider");
             }
             if (!isDivider && t != null) {
+                if (t.optBoolean("pinned", false)) {
+                    out.put("pinned", true);
+                    String pinnedAt = t.optString("pinnedAt", "");
+                    if (!pinnedAt.isEmpty()) out.put("pinnedAt", pinnedAt);
+                }
                 JSONArray normAtt = normalizeAttachmentsForSync(t.optJSONArray("attachments"));
                 if (normAtt.length() > 0) {
                     out.put("attachments", normAtt);
@@ -1234,7 +1239,7 @@ public class MinTaskerNativePlugin extends Plugin {
                 return info.versionName;
             }
         } catch (Exception ignored) {}
-        return "1.0.24";
+        return "1.0.25";
     }
 
     private static int compareVersions(String remote, String current) {

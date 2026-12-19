@@ -6,6 +6,7 @@ import {
   FileText,
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Search,
   Plus,
   Minus,
@@ -25,6 +26,7 @@ import {
   RefreshCw,
   CheckCircle2,
   Paperclip,
+  Pin,
 } from 'lucide-react';
 import { Attachment, Task, TaskList } from '../types';
 import { patchViewState, saveTaskScrollTop } from '../utils/storage';
@@ -36,10 +38,15 @@ import {
   isDescendantOrSelf,
   DropPlacement,
   isCompletedList,
+  isPinnedList,
+  PINNED_LIST_ID,
+  PINNED_LIST_NAME,
   isDividerTask,
   getDividerLabel,
   findFirstCompletedIndex,
   ListTaskStats,
+  PinnedTaskEntry,
+  PinnedListGroup,
 } from '../utils/taskTree';
 
 interface MobileShellProps {
@@ -59,6 +66,12 @@ interface MobileShellProps {
   onDrawerExpandedIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
   collapsedCompletedIds?: Set<string>;
   onToggleCompletedCollapsed?: (scopeId: string) => void;
+  scopedPinnedEntries?: PinnedTaskEntry[];
+  pinnedListGroups?: PinnedListGroup[];
+  totalPinnedCount?: number;
+  collapsedPinnedScopes?: Set<string>;
+  onTogglePinnedCollapsed?: (scopeKey: string) => void;
+  locatedTaskId?: string | null;
   completingTaskIds?: Set<string>;
   uncheckingTaskIds?: Set<string>;
   exitingTaskIds?: Set<string>;
@@ -96,6 +109,8 @@ interface MobileShellProps {
   onPasteTask?: () => void;
   onClearCopiedTask?: () => void;
   onMoveTask?: (taskId: string) => void;
+  onTogglePinTask?: (taskId: string) => void;
+  onLocateTask?: (taskId: string) => void;
   onUpdateTaskNotes: (notes: string) => void;
   onUpdateListDescription: (listId: string, description: string) => void;
   onAddTaskAttachment?: (taskId: string, attachment: Attachment) => void;
@@ -144,6 +159,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onDrawerExpandedIdsChange,
   collapsedCompletedIds,
   onToggleCompletedCollapsed,
+  scopedPinnedEntries = [],
+  pinnedListGroups = [],
+  totalPinnedCount = 0,
+  collapsedPinnedScopes,
+  onTogglePinnedCollapsed,
+  locatedTaskId,
   completingTaskIds,
   uncheckingTaskIds,
   exitingTaskIds,
@@ -181,6 +202,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onPasteTask,
   onClearCopiedTask,
   onMoveTask,
+  onTogglePinTask,
+  onLocateTask,
   onUpdateTaskNotes,
   onUpdateListDescription,
   onAddTaskAttachment,
@@ -198,7 +221,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.24');
+  const [appVersion, setAppVersion] = useState<string>('1.0.25');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -364,6 +387,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   // Task action & rename states
   const [activeActionTaskId, setActiveActionTaskId] = useState<string | null>(null);
   const [renamingTaskId, setRenamingTaskId] = useState<string | null>(null);
+  const [renamingInPinned, setRenamingInPinned] = useState(false);
   const renamingTaskIdRef = useRef<string | null>(renamingTaskId);
   renamingTaskIdRef.current = renamingTaskId;
   const [renameTaskValue, setRenameTaskValue] = useState('');
@@ -485,7 +509,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       setIsListsFullscreen(false);
       setNoteSheetMode('closed');
       setActiveActionTaskId(null);
-      if (isCompletedList(activeListId)) {
+      if (isCompletedList(activeListId) || isPinnedList(activeListId)) {
         const firstNormal = lists.find((l) => !isCompletedList(l));
         if (firstNormal) onSelectList(firstNormal.id);
       }
@@ -600,8 +624,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   const isDrilledDown = drillDownTasks.length > 0;
   const currentDrilledTask = isDrilledDown ? drillDownTasks[drillDownTasks.length - 1] : null;
-  const activeListName = activeList?.name || 'Tasks';
+  const isPinnedView = Boolean(isPinnedList(activeListId) && !isDrilledDown);
+  const activeListName = isPinnedList(activeListId)
+    ? PINNED_LIST_NAME
+    : activeList?.name || 'Tasks';
   const isLockedCompletedView = Boolean(isCompletedList(activeListId) && !isDrilledDown);
+  const isReadOnlyRootView = isLockedCompletedView || isPinnedView;
 
   const scrollElementIntoView = (el: HTMLElement | null) => {
     if (!el || !taskStreamRef.current) return;
@@ -625,6 +653,46 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   useLayoutEffect(() => {
     consumeAndPlayTaskListFlip(taskStreamRef.current);
   }, [scopeTasks]);
+
+  // Smoothly scroll directly to the original task row when jumping from a Pinned shortcut
+  useEffect(() => {
+    const scrollToLocated = (targetId: string) => {
+      const scrollOnce = () => {
+        const container = taskStreamRef.current;
+        if (!container) return;
+        const el = container.querySelector<HTMLElement>(
+          `[data-origin-task-id="${CSS.escape ? CSS.escape(targetId) : targetId}"]`
+        );
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      };
+      const t1 = setTimeout(scrollOnce, 80);
+      const t2 = setTimeout(scrollOnce, 380);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
+    };
+
+    let cleanupTimers: (() => void) | undefined;
+    if (locatedTaskId) {
+      cleanupTimers = scrollToLocated(locatedTaskId);
+    }
+
+    const handleLocateEvent = (e: CustomEvent<{ taskId?: string }>) => {
+      const id = e.detail?.taskId;
+      if (!id) return;
+      cleanupTimers?.();
+      cleanupTimers = scrollToLocated(id);
+    };
+
+    window.addEventListener('mintasker:locate-task' as any, handleLocateEvent);
+    return () => {
+      cleanupTimers?.();
+      window.removeEventListener('mintasker:locate-task' as any, handleLocateEvent);
+    };
+  }, [locatedTaskId, activeListId, drillDownTasks.length]);
 
   // Restore saved scroll position once on startup & persist scrollTop on scroll/background/exit
   const streamScopeKey = `${activeListId || ''}::${currentDrilledTask?.id || ''}`;
@@ -1188,7 +1256,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (nextCount >= 3) {
       tapStateRef.current = null;
       setActiveActionTaskId(null);
-      if (!isLockedCompletedView && onInsertDivider) {
+      if (!isReadOnlyRootView && onInsertDivider) {
         onInsertDivider(task.id, 'after');
         if (navigator.vibrate) {
           try {
@@ -1249,7 +1317,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (nextCount >= 3) {
       tapStateRef.current = null;
       setActiveActionTaskId(null);
-      if (!isLockedCompletedView && onInsertDivider) {
+      if (!isReadOnlyRootView && onInsertDivider) {
         onInsertDivider(divider.id, 'after');
         if (navigator.vibrate) {
           try {
@@ -1589,6 +1657,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     renamingTaskIdRef.current = targetTask.id;
     renameTaskValueRef.current = targetTask.title;
     flushSync(() => {
+      setRenamingInPinned(false);
       setRenamingTaskId(targetTask.id);
       setRenameTaskValue(targetTask.title);
       setActiveActionTaskId(null);
@@ -1607,6 +1676,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (trimmed || allowEmpty) onRenameTask(taskId, trimmed);
     renamingTaskIdRef.current = null;
     setRenamingTaskId(null);
+    setRenamingInPinned(false);
   };
 
   const startRenamingDivider = (divider: Task) => {
@@ -1641,6 +1711,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       e.stopPropagation();
       renamingTaskIdRef.current = null;
       setRenamingTaskId(null);
+      setRenamingInPinned(false);
     }
   };
 
@@ -1881,7 +1952,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
     const renderSubtaskNode = (st: Task, subIndex: number) => {
             const isDivider = isDividerTask(st);
-            const isRenaming = !isDivider && renamingTaskId === st.id;
+            const isRenaming = !isDivider && renamingTaskId === st.id && !renamingInPinned;
             const hasChildren = !isDivider && (st.subtasks || []).length > 0;
             const hasChildInput = !isDivider && inlineSubtaskParentId === st.id;
             const isActionsOpen = activeActionTaskId === st.id;
@@ -2051,6 +2122,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   />
                 )}
                 <div
+                  data-origin-task-id={st.id}
                   data-task-row="true"
                   data-task-drop-id={st.id}
                   onPointerDown={(e) => {
@@ -2069,6 +2141,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     handleTaskRowTap(st, hasChildren);
                   }}
                   className={`flex items-start justify-between py-1.5 pr-2 rounded-2xl transition-colors ${
+                    locatedTaskId === st.id ? 'animate-locate-flash' : ''
+                  } ${
                     dropPlacement === 'inside'
                       ? 'border border-white/60 bg-white/[0.06]'
                       : 'active:bg-white/[0.04]'
@@ -2131,6 +2205,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         }`}
                       >
                         {st.title}
+                        {st.pinned && (
+                          <span className="inline-flex items-center ml-1.5 text-white/35 align-middle">
+                            <Pin className="w-3 h-3 inline shrink-0" strokeWidth={1.75} />
+                          </span>
+                        )}
                         {st.notes && st.notes.trim().length > 0 && (
                           <button
                             type="button"
@@ -2168,6 +2247,28 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     className="flex items-center justify-between gap-1.5 py-2 pb-2.5 pr-2 animate-toolbar-in flex-wrap"
                     style={{ paddingLeft: `${Math.min(depth, 3) * 14 + 20}px` }}
                   >
+                    {!isLockedCompletedView && onTogglePinTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveActionTaskId(null);
+                          onTogglePinTask(st.id);
+                        }}
+                        aria-label={st.pinned ? 'Unpin' : 'Pin'}
+                        className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 ${
+                          st.pinned
+                            ? 'border-white/60 text-white bg-white/10'
+                            : 'border-white/20 text-white/75 active:text-white active:border-white/55 active:bg-white/10'
+                        }`}
+                      >
+                        <Pin
+                          className="w-[17px] h-[17px]"
+                          strokeWidth={1.75}
+                          fill={st.pinned ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -2238,6 +2339,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         e.stopPropagation();
                         renamingTaskIdRef.current = st.id;
                         renameTaskValueRef.current = st.title;
+                        setRenamingInPinned(false);
                         setRenamingTaskId(st.id);
                         setRenameTaskValue(st.title);
                         setActiveActionTaskId(null);
@@ -2344,6 +2446,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const isTaskNoteMode = !!selectedTaskForNote;
   const noteTargetName = isTaskNoteMode
     ? selectedTaskForNote?.title || ''
+    : isPinnedView
+    ? PINNED_LIST_NAME
     : activeList?.name || '';
   const noteContent = isTaskNoteMode
     ? selectedTaskForNote?.notes || ''
@@ -2485,7 +2589,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             ) : (
               <h1
                 onClick={() => {
-                  if (isLockedCompletedView) return;
+                  if (isReadOnlyRootView) return;
                   setRenameHeaderValue(activeListName);
                   setIsRenamingHeader(true);
                 }}
@@ -2608,7 +2712,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             if (justDraggedRef.current || justSwipedMainRef.current) return;
             const target = e.target as HTMLElement;
             const clickedOnBlank = !target.closest('[data-task-row="true"], button, input, textarea');
-            if (clickedOnBlank && !isLockedCompletedView && onInsertDivider) {
+            if (clickedOnBlank && !isReadOnlyRootView && onInsertDivider) {
               const prev = tapStateRef.current;
               let nextCount = 1;
               if (prev && prev.targetKey === 'blank') {
@@ -2652,16 +2756,404 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         >
         <div className="min-h-full flex flex-col">
         <div className="my-auto py-6 space-y-1.5">
-        {scopeTasks.length === 0 ? (
-          <div className="min-h-[160px] flex items-center justify-center text-white/20 text-sm font-normal">
-            {isLockedCompletedView
-              ? 'No completed tasks yet'
-              : isDrilledDown
-              ? 'No subtasks yet'
-              : 'No tasks yet'}
-          </div>
-        ) : (
-          (() => {
+        {(() => {
+          const handlePinnedRowTap = (pt: Task) => {
+            const actionKey = `pin:${pt.id}`;
+            const key = `pintap:${pt.id}`;
+            const prev = tapStateRef.current;
+            let nextCount = 1;
+            if (prev && prev.targetKey === key) {
+              if (prev.timer) clearTimeout(prev.timer);
+              nextCount = prev.count + 1;
+            } else {
+              clearPendingTap();
+              nextCount = 1;
+            }
+            if (nextCount >= 2) {
+              tapStateRef.current = null;
+              setActiveActionTaskId((cur) => (cur === actionKey ? null : actionKey));
+              if (navigator.vibrate) {
+                try {
+                  navigator.vibrate(8);
+                } catch {}
+              }
+              return;
+            }
+            const wasActionOpenOnThis = activeActionTaskId === actionKey;
+            const timer = setTimeout(() => {
+              tapStateRef.current = null;
+              if (wasActionOpenOnThis) {
+                setActiveActionTaskId(null);
+                return;
+              }
+              if (activeActionTaskId) setActiveActionTaskId(null);
+              onSelectTask(selectedTaskId === pt.id ? null : pt.id);
+            }, 220);
+            tapStateRef.current = { targetKey: key, count: 1, timer };
+          };
+
+          const renderMobilePinnedRow = (entry: PinnedTaskEntry) => {
+            const pt = entry.task;
+            const hasSubtasks = (pt.subtasks || []).length > 0;
+            const actionKey = `pin:${pt.id}`;
+            const isActionsOpen = activeActionTaskId === actionKey;
+            const isRenamingThisPinned = renamingTaskId === pt.id && renamingInPinned;
+            const isCompleting = Boolean(completingTaskIds?.has(pt.id));
+            const isUnchecking = Boolean(uncheckingTaskIds?.has(pt.id));
+            const isExiting = Boolean(exitingTaskIds?.has(pt.id));
+            const visualCompleted = isUnchecking ? false : pt.completed || isCompleting;
+            const isExitingDown = isExiting && isCompleting;
+            const isExitingUp = isExiting && isUnchecking;
+
+            return (
+              <div
+                key={`mobile-pinned-row-${pt.id}`}
+                className="flex flex-col relative mx-0.5 animate-task-in"
+              >
+                <div
+                  className={`transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isExitingDown
+                      ? 'opacity-0 translate-y-4 pointer-events-none'
+                      : isExitingUp
+                      ? 'opacity-0 -translate-y-3 pointer-events-none'
+                      : 'opacity-100 translate-y-0'
+                  }`}
+                >
+                  <div
+                    data-task-row="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (justDraggedRef.current || justSwipedMainRef.current || isRenamingThisPinned) return;
+                      handlePinnedRowTap(pt);
+                    }}
+                    className="flex items-start justify-between gap-2 py-2.5 pl-2.5 pr-1 rounded-2xl transition-colors active:bg-white/[0.04]"
+                  >
+                    <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                      {/* Circular checkbox */}
+                      <div className="h-7 flex items-center justify-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleTaskComplete(pt.id);
+                          }}
+                          className={`relative w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-90 ${
+                            visualCompleted
+                              ? 'bg-white/30 border-transparent text-black/90'
+                              : 'border-white/55 bg-transparent'
+                          } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
+                        >
+                          {isCompleting && (
+                            <span className="pointer-events-none absolute inset-0 rounded-full border border-white/45 animate-check-ring" />
+                          )}
+                          {visualCompleted ? (
+                            <AnimatedCheckIcon className="w-3.5 h-3.5" animate={isCompleting} />
+                          ) : hasSubtasks ? (
+                            <span className="w-2.5 h-2.5 rounded-full border-[1.5px] border-white/25 pointer-events-none" />
+                          ) : null}
+                        </button>
+                      </div>
+
+                      {/* Title + optional subtle parent path */}
+                      <div className="flex flex-col flex-1 min-w-0">
+                        {isRenamingThisPinned ? (
+                          <input
+                            id={`mobile-rename-task-${pt.id}`}
+                            type="text"
+                            autoFocus
+                            spellCheck={false}
+                            autoCorrect="off"
+                            autoCapitalize="off"
+                            value={renameTaskValue}
+                            onChange={(e) => {
+                              renameTaskValueRef.current = e.target.value;
+                              setRenameTaskValue(e.target.value);
+                            }}
+                            onKeyDown={(e) => handleRenameTaskKeyDown(e, pt, [], 0)}
+                            onBlur={() => handleSaveTaskRename(pt.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            className="bg-transparent border-b border-white text-white text-[1.0625rem] leading-7 font-normal focus:outline-none w-full"
+                          />
+                        ) : (
+                          <span
+                            className={`text-[1.0625rem] leading-7 font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal transition-all duration-300 ${
+                              visualCompleted ? 'line-through text-white/30' : 'text-white/85'
+                            }`}
+                          >
+                            {pt.title}
+                            {pt.notes && pt.notes.trim().length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  clearPendingTap();
+                                  openNoteHalf(pt.id);
+                                }}
+                                className="inline-flex items-center ml-2 text-white/45 active:text-white align-middle p-0.5"
+                              >
+                                <FileText className="w-4 h-4 inline shrink-0" />
+                              </button>
+                            )}
+                            {pt.attachments && pt.attachments.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  clearPendingTap();
+                                  openNoteHalf(pt.id);
+                                }}
+                                className="inline-flex items-center ml-1.5 text-white/45 active:text-white align-middle p-0.5"
+                              >
+                                <Paperclip className="w-3.5 h-3.5 inline shrink-0" />
+                              </button>
+                            )}
+                          </span>
+                        )}
+
+                        {entry.ancestorTitles.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              clearPendingTap();
+                              onLocateTask?.(pt.id);
+                            }}
+                            className="text-left text-[0.72rem] font-normal text-white/35 active:text-white/75 transition-colors truncate mt-0.5"
+                          >
+                            {entry.ancestorTitles.join(' / ')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Dedicated always-tappable arrow to jump straight back to exact task position */}
+                    {onLocateTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          clearPendingTap();
+                          setActiveActionTaskId(null);
+                          onLocateTask(pt.id);
+                        }}
+                        aria-label="Go to task location"
+                        className="w-9 h-9 -mt-0.5 rounded-full flex items-center justify-center text-white/45 active:text-white active:bg-white/10 active:scale-90 transition-all shrink-0"
+                      >
+                        <ArrowUpRight className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Double-tap circular toolbar on Pinned row */}
+                  {isActionsOpen && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-2 pb-2.5 animate-toolbar-in flex-wrap">
+                      {onTogglePinTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveActionTaskId(null);
+                            onTogglePinTask(pt.id);
+                          }}
+                          aria-label="Unpin"
+                          className="w-10 h-10 rounded-full border border-white/60 bg-white/10 flex items-center justify-center text-white active:bg-white/20 transition-colors shrink-0"
+                        >
+                          <Pin className="w-[18px] h-[18px]" strokeWidth={1.75} fill="currentColor" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveActionTaskId(null);
+                          openNoteHalf(pt.id);
+                        }}
+                        aria-label="Note"
+                        className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
+                      >
+                        <FileText className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveActionTaskId(null);
+                          onDrillDown(pt.id);
+                        }}
+                        aria-label="Open view"
+                        className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
+                      >
+                        <FullViewIcon className="w-[18px] h-[18px]" />
+                      </button>
+                      {onCopyTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveActionTaskId(null);
+                            onCopyTask(pt.id);
+                          }}
+                          aria-label="Copy"
+                          className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
+                        >
+                          <Copy className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                        </button>
+                      )}
+                      {onMoveTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveActionTaskId(null);
+                            onMoveTask(pt.id);
+                          }}
+                          aria-label="Move"
+                          className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
+                        >
+                          <FolderInput className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          renamingTaskIdRef.current = pt.id;
+                          renameTaskValueRef.current = pt.title;
+                          setRenamingInPinned(true);
+                          setRenamingTaskId(pt.id);
+                          setRenameTaskValue(pt.title);
+                          setActiveActionTaskId(null);
+                        }}
+                        aria-label="Rename"
+                        className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/75 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
+                      >
+                        <Pencil className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveActionTaskId(null);
+                          onDeleteTask(pt.id);
+                        }}
+                        aria-label="Delete"
+                        className="w-10 h-10 rounded-full border border-white/20 flex items-center justify-center text-white/60 active:text-white active:border-white/55 active:bg-white/10 transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          };
+
+          // 1) DEDICATED PINNED VIEW (opened from Lists drawer): grouped by source list with full separators & jump-back arrows
+          if (isPinnedView) {
+            if (pinnedListGroups.length === 0) {
+              return (
+                <div className="min-h-[160px] flex items-center justify-center text-white/20 text-sm font-normal">
+                  No pinned tasks yet
+                </div>
+              );
+            }
+
+            return (
+              <div className="flex flex-col">
+                {pinnedListGroups.map((group, groupIdx) => (
+                  <div
+                    key={group.listId}
+                    className={groupIdx > 0 ? 'border-t border-white/15 pt-4 mt-4' : ''}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        clearPendingTap();
+                        onSelectList(group.listId);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 pb-2 text-white/55 active:text-white transition-colors select-none"
+                    >
+                      <span className="text-xs font-medium tracking-wide truncate shrink-0">
+                        {group.listName}
+                      </span>
+                      <span className="text-[11px] font-normal tabular-nums text-white/30 shrink-0">
+                        {group.items.length}
+                      </span>
+                      <ArrowUpRight className="w-3.5 h-3.5 text-white/35 shrink-0" strokeWidth={1.75} />
+                      <div className="flex-1 h-[1px] bg-white/15 ml-1" />
+                    </button>
+                    <div className="space-y-1">
+                      {group.items.map((entry) => renderMobilePinnedRow(entry))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          }
+
+          // 2) TOP PINNED SECTION INSIDE A NORMAL LIST OR DRILLED-DOWN TASK
+          const pinnedScopeKey = isDrilledDown
+            ? `drill:${currentDrilledTask?.id || ''}`
+            : `list:${activeListId}`;
+          const isTopPinnedHidden = Boolean(collapsedPinnedScopes?.has(pinnedScopeKey));
+
+          const topPinnedSection =
+            !isLockedCompletedView && scopedPinnedEntries.length > 0 ? (
+              <div className="flex flex-col pb-3 mb-2 border-b border-white/15">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    clearPendingTap();
+                    onTogglePinnedCollapsed?.(pinnedScopeKey);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-white/45 active:text-white transition-colors select-none"
+                >
+                  <ChevronRight
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                      isTopPinnedHidden ? '' : 'rotate-90'
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                  <Pin className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                  <span className="text-xs font-normal tracking-wide shrink-0">Pinned</span>
+                  <span className="text-xs font-normal tabular-nums text-white/25 shrink-0">
+                    {scopedPinnedEntries.length}
+                  </span>
+                  <div className="flex-1 h-[1px] bg-white/15 ml-1" />
+                </button>
+                <div
+                  className={`accordion-wrapper ${
+                    isTopPinnedHidden ? 'accordion-closed' : 'accordion-open pt-0.5'
+                  }`}
+                >
+                  <div className="accordion-inner space-y-1">
+                    {scopedPinnedEntries.map((entry) => renderMobilePinnedRow(entry))}
+                  </div>
+                </div>
+              </div>
+            ) : null;
+
+          if (scopeTasks.length === 0) {
+            return (
+              <>
+                {topPinnedSection}
+                <div className="min-h-[160px] flex items-center justify-center text-white/20 text-sm font-normal">
+                  {isLockedCompletedView
+                    ? 'No completed tasks yet'
+                    : isDrilledDown
+                    ? 'No subtasks yet'
+                    : 'No tasks yet'}
+                </div>
+              </>
+            );
+          }
+
+          return (
+            <>
+              {topPinnedSection}
+              {(() => {
           const firstDrilledCompletedIdx = isDrilledDown ? findFirstCompletedIndex(scopeTasks) : -1;
           const activeScopeItems =
             firstDrilledCompletedIdx === -1
@@ -2679,7 +3171,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
           const renderScopeTaskNode = (task: Task, taskIndex: number) => {
             const isDivider = isDividerTask(task);
-            const isRenaming = !isDivider && renamingTaskId === task.id;
+            const isRenaming = !isDivider && renamingTaskId === task.id && !renamingInPinned;
             const hasSubtasks = !isDivider && (task.subtasks || []).length > 0;
             const isActionsOpen = activeActionTaskId === task.id;
             const isCompleting = Boolean(completingTaskIds?.has(task.id));
@@ -2835,6 +3327,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
                 )}
                 <div
+                  data-origin-task-id={task.id}
                   data-task-row="true"
                   data-task-drop-id={task.id}
                   onPointerDown={(e) => {
@@ -2852,6 +3345,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     handleTaskRowTap(task, hasSubtasks);
                   }}
                   className={`flex items-start justify-between gap-3 py-2.5 px-2.5 rounded-2xl transition-colors ${
+                    locatedTaskId === task.id ? 'animate-locate-flash' : ''
+                  } ${
                     dropPlacement === 'inside'
                       ? 'border border-white/60 bg-white/[0.06]'
                       : 'active:bg-white/[0.04]'
@@ -2909,6 +3404,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         }`}
                       >
                         {task.title}
+                        {task.pinned && (
+                          <span className="inline-flex items-center ml-2 text-white/35 align-middle">
+                            <Pin className="w-3.5 h-3.5 inline shrink-0" strokeWidth={1.75} />
+                          </span>
+                        )}
                         {task.notes && task.notes.trim().length > 0 && (
                           <button
                             type="button"
@@ -2943,6 +3443,28 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 {/* Uniform icon-only action toolbar for main task (double-tap) */}
                 {isActionsOpen && (
                   <div className="flex items-center justify-between gap-2 px-2.5 py-2 pb-2.5 animate-toolbar-in flex-wrap">
+                    {!isLockedCompletedView && onTogglePinTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveActionTaskId(null);
+                          onTogglePinTask(task.id);
+                        }}
+                        aria-label={task.pinned ? 'Unpin' : 'Pin'}
+                        className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors shrink-0 ${
+                          task.pinned
+                            ? 'border-white/60 text-white bg-white/10'
+                            : 'border-white/20 text-white/75 active:text-white active:border-white/55 active:bg-white/10'
+                        }`}
+                      >
+                        <Pin
+                          className="w-[18px] h-[18px]"
+                          strokeWidth={1.75}
+                          fill={task.pinned ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -3013,6 +3535,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         e.stopPropagation();
                         renamingTaskIdRef.current = task.id;
                         renameTaskValueRef.current = task.title;
+                        setRenamingInPinned(false);
                         setRenamingTaskId(task.id);
                         setRenameTaskValue(task.title);
                         setActiveActionTaskId(null);
@@ -3091,8 +3614,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               )}
             </>
           );
-          })()
-        )}
+          })()}
+            </>
+          );
+        })()}
         {dragState?.kind === 'tree-task' &&
           dragState.treeDropTarget &&
           'scopeEnd' in dragState.treeDropTarget && (
@@ -3116,7 +3641,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       {/* Bottom Minimal Auto-Save Task Input Bar (hidden while typing inline subtask or renaming so keyboard doesn't pull it up!) */}
       {(() => {
         const showBottomDraftBar =
-          !isLockedCompletedView &&
+          !isReadOnlyRootView &&
           !inlineSubtaskParentId &&
           !renamingTaskId &&
           !isRenamingHeader;
@@ -3344,6 +3869,44 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               )
             ) : (
               <>
+                {/* Dedicated Pinned tab at top of Lists drawer, separated with a crisp line below */}
+                <div className="flex flex-col relative mx-0.5">
+                  <div
+                    onClick={() => {
+                      if (justDraggedRef.current) return;
+                      onSelectList(PINNED_LIST_ID);
+                      setIsListsOpen(false);
+                      setIsListsFullscreen(false);
+                    }}
+                    className={`flex items-center justify-between pl-2.5 pr-1 py-0.5 rounded-2xl transition-colors cursor-pointer ${
+                      isPinnedList(activeListId) && !isDrilledDown
+                        ? 'bg-white/[0.07] text-white'
+                        : 'text-white/60 active:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 flex-1 min-w-0 py-2.5 pr-2">
+                      <Pin
+                        className={`w-4 h-4 shrink-0 ${
+                          isPinnedList(activeListId) && !isDrilledDown ? 'text-white' : 'text-white/45'
+                        }`}
+                        strokeWidth={1.75}
+                      />
+                      <span className="text-[0.9375rem] font-normal truncate flex-1">
+                        {PINNED_LIST_NAME}
+                      </span>
+                      {totalPinnedCount > 0 && (
+                        <span className="text-[11px] font-sans font-light text-white/30 shrink-0 tabular-nums">
+                          {totalPinnedCount}
+                        </span>
+                      )}
+                    </div>
+                    <div className="w-10 h-10 ml-1 rounded-xl flex items-center justify-center text-white/45 shrink-0">
+                      <ArrowRight className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                    </div>
+                  </div>
+                </div>
+                <div className="my-2 border-b border-white/15" />
+
                 {lists.map((list, listIndex) => {
                   const isLocked = isCompletedList(list);
                   const isActive = list.id === activeListId && !isDrilledDown;
@@ -3739,6 +4302,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           <div
             ref={noteBodyScrollRef}
             onClick={(e) => {
+              if (!isTaskNoteMode && isPinnedView) return;
               const target = e.target as HTMLElement;
               if (!target.closest('button, textarea, [data-md-line="true"]')) {
                 noteEditorRef.current?.focusEnd();
@@ -3746,25 +4310,42 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             }}
             className="flex-1 overflow-y-auto flex flex-col px-4 py-4 cursor-text"
           >
-            {/* Subtle dimmed task stats auto-displayed at top of List Note (note tổng) */}
-            {!isTaskNoteMode && activeList && listStats && (
-              <div className="shrink-0 flex items-center gap-2 pb-2.5 mb-1 text-[0.72rem] font-normal text-white/30 select-none tabular-nums tracking-wide">
-                <span>{listStats.completed} completed</span>
-                <span className="text-white/15">·</span>
-                <span>{listStats.remaining} remaining</span>
+            {!isTaskNoteMode && isPinnedView ? (
+              <div className="flex flex-col gap-2 select-none">
+                <div className="flex items-center gap-2 text-[0.72rem] font-normal text-white/35 tabular-nums tracking-wide">
+                  <span>{totalPinnedCount} pinned</span>
+                  <span className="text-white/15">·</span>
+                  <span>
+                    {pinnedListGroups.length} {pinnedListGroups.length === 1 ? 'list' : 'lists'}
+                  </span>
+                </div>
+                <p className="text-xs font-normal text-white/25">
+                  Tap a pinned task to view or edit its note.
+                </p>
               </div>
+            ) : (
+              <>
+                {/* Subtle dimmed task stats auto-displayed at top of List Note (note tổng) */}
+                {!isTaskNoteMode && activeList && listStats && (
+                  <div className="shrink-0 flex items-center gap-2 pb-2.5 mb-1 text-[0.72rem] font-normal text-white/30 select-none tabular-nums tracking-wide">
+                    <span>{listStats.completed} completed</span>
+                    <span className="text-white/15">·</span>
+                    <span>{listStats.remaining} remaining</span>
+                  </div>
+                )}
+                <ObsidianEditor
+                  ref={noteEditorRef}
+                  content={noteContent}
+                  isCenterMode={noteSheetMode === 'full'}
+                  placeholder={
+                    noteTargetName
+                      ? `Type note for "${noteTargetName}"...`
+                      : 'Write markdown note...'
+                  }
+                  onChange={handleNoteChange}
+                />
+              </>
             )}
-            <ObsidianEditor
-              ref={noteEditorRef}
-              content={noteContent}
-              isCenterMode={noteSheetMode === 'full'}
-              placeholder={
-                noteTargetName
-                  ? `Type note for "${noteTargetName}"...`
-                  : 'Write markdown note...'
-              }
-              onChange={handleNoteChange}
-            />
           </div>
 
           {/* Attachments Tray (Links, Images, Audio Recordings) in thumb-friendly bottom zone */}

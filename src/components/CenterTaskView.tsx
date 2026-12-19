@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, ChevronRight, Copy, FolderInput, Plus } from 'lucide-react';
+import { Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Copy, FolderInput, Plus, Pin } from 'lucide-react';
 import { Task } from '../types';
 import { saveTaskScrollTop } from '../utils/storage';
 import { consumeAndPlayTaskListFlip } from '../utils/flip';
@@ -9,7 +9,10 @@ import {
   isDividerTask,
   getDividerLabel,
   isCompletedList,
+  isPinnedList,
   findFirstCompletedIndex,
+  PinnedTaskEntry,
+  PinnedListGroup,
 } from '../utils/taskTree';
 
 // Animated monochrome SVG checkmark with exact pathLength=1 stroke draw
@@ -77,6 +80,11 @@ interface CenterTaskViewProps {
   onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
   collapsedCompletedIds?: Set<string>;
   onToggleCompletedCollapsed?: (scopeId: string) => void;
+  scopedPinnedEntries?: PinnedTaskEntry[];
+  pinnedListGroups?: PinnedListGroup[];
+  collapsedPinnedScopes?: Set<string>;
+  onTogglePinnedCollapsed?: (scopeKey: string) => void;
+  locatedTaskId?: string | null;
   completingTaskIds?: Set<string>;
   uncheckingTaskIds?: Set<string>;
   exitingTaskIds?: Set<string>;
@@ -105,6 +113,9 @@ interface CenterTaskViewProps {
   onInsertDivider?: (targetTaskId?: string | null, placement?: 'before' | 'after' | 'end') => void;
   onCopyTask?: (taskId: string) => void;
   onMoveTask?: (taskId: string) => void;
+  onTogglePinTask?: (taskId: string) => void;
+  onLocateTask?: (taskId: string) => void;
+  onSelectList?: (listId: string) => void;
   onOverflowChange?: (isOverflowing: boolean) => void;
 }
 
@@ -118,6 +129,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onExpandedTaskIdsChange,
   collapsedCompletedIds,
   onToggleCompletedCollapsed,
+  scopedPinnedEntries = [],
+  pinnedListGroups = [],
+  collapsedPinnedScopes,
+  onTogglePinnedCollapsed,
+  locatedTaskId,
   completingTaskIds,
   uncheckingTaskIds,
   exitingTaskIds,
@@ -146,6 +162,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onInsertDivider,
   onCopyTask,
   onMoveTask,
+  onTogglePinTask,
+  onLocateTask,
+  onSelectList,
   onOverflowChange,
 }) => {
   const [inlineSubtaskTaskId, setInlineSubtaskTaskId] = useState<string | null>(null);
@@ -181,6 +200,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   const suppressNextContextMenuRef = useRef(false);
 
   const isLockedCompletedView = Boolean(isCompletedList(activeListId) && drillDownTasks.length === 0);
+  const isPinnedView = Boolean(isPinnedList(activeListId) && drillDownTasks.length === 0);
+  const isReadOnlyRootView = isLockedCompletedView || isPinnedView;
 
   const computeSliceSnapTarget = (sliceY: number): {
     targetId: string | null;
@@ -254,7 +275,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   };
 
   const handleStreamRightMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 2 || isLockedCompletedView || !onInsertDivider) return;
+    if (e.button !== 2 || isReadOnlyRootView || !onInsertDivider) return;
     const startX = e.clientX;
     const startY = e.clientY;
     let activated = false;
@@ -481,6 +502,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
   // Task inline rename state
   const [renamingTaskId, setRenamingTaskId] = useState<string | null>(null);
+  const [renamingInPinned, setRenamingInPinned] = useState(false);
   const renamingTaskIdRef = useRef<string | null>(renamingTaskId);
   renamingTaskIdRef.current = renamingTaskId;
   const [renameTaskValue, setRenameTaskValue] = useState('');
@@ -496,6 +518,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     }
     renamingTaskIdRef.current = targetTask.id;
     renameTaskValueRef.current = targetTask.title;
+    setRenamingInPinned(false);
     setRenamingTaskId(targetTask.id);
     setRenameTaskValue(targetTask.title);
     onSelectTask(targetTask.id);
@@ -534,6 +557,46 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   useLayoutEffect(() => {
     consumeAndPlayTaskListFlip(taskStreamRef.current);
   }, [tasks]);
+
+  // Smoothly scroll directly to the original task row when jumping from a Pinned shortcut
+  useEffect(() => {
+    const scrollToLocated = (targetId: string) => {
+      const scrollOnce = () => {
+        const container = taskStreamRef.current;
+        if (!container) return;
+        const el = container.querySelector<HTMLElement>(
+          `[data-origin-task-id="${CSS.escape ? CSS.escape(targetId) : targetId}"]`
+        );
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      };
+      const t1 = setTimeout(scrollOnce, 70);
+      const t2 = setTimeout(scrollOnce, 360);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
+    };
+
+    let cleanupTimers: (() => void) | undefined;
+    if (locatedTaskId) {
+      cleanupTimers = scrollToLocated(locatedTaskId);
+    }
+
+    const handleLocateEvent = (e: CustomEvent<{ taskId?: string }>) => {
+      const id = e.detail?.taskId;
+      if (!id) return;
+      cleanupTimers?.();
+      cleanupTimers = scrollToLocated(id);
+    };
+
+    window.addEventListener('mintasker:locate-task' as any, handleLocateEvent);
+    return () => {
+      cleanupTimers?.();
+      window.removeEventListener('mintasker:locate-task' as any, handleLocateEvent);
+    };
+  }, [locatedTaskId, activeListId, drillDownTasks.length]);
 
   // Restore saved scroll position once on startup & persist scrollTop on scroll/background/exit
   const streamScopeKey = `${activeListId || ''}::${currentDrilledTask?.id || ''}`;
@@ -630,7 +693,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   // Listen for direct typing from anywhere to jump into creating a task
   useEffect(() => {
     const handleTypeAddTask = (e: CustomEvent<{ char: string }>) => {
-      if (isCompletedList(activeListId) && !isDrilledDown) return;
+      if ((isCompletedList(activeListId) || isPinnedList(activeListId)) && !isDrilledDown) return;
       if (inlineSubtaskTaskIdRef.current || renamingTaskIdRef.current) return;
       const ch = e.detail?.char || '';
       setIsCreatingTask(true);
@@ -647,7 +710,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     };
 
     const handleStartAddTask = () => {
-      if (isCompletedList(activeListId) && !isDrilledDown) return;
+      if ((isCompletedList(activeListId) || isPinnedList(activeListId)) && !isDrilledDown) return;
       if (inlineSubtaskTaskIdRef.current || renamingTaskIdRef.current) return;
       setIsCreatingTask(true);
       newTaskTitleRef.current = '';
@@ -888,7 +951,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   };
 
   const startRenameHeader = () => {
-    if (isLockedCompletedView) return;
+    if (isReadOnlyRootView) return;
     setIsRenamingHeader(true);
     if (isDrilledDown && currentDrilledTask) {
       setRenameHeaderValue(currentDrilledTask.title);
@@ -968,7 +1031,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     const renderSubtaskNode = (st: Task, subIndex: number) => {
           const isDivider = isDividerTask(st);
           const isDragging = draggedTaskId === st.id;
-          const isRenaming = !isDivider && renamingTaskId === st.id;
+          const isRenaming = !isDivider && renamingTaskId === st.id && !renamingInPinned;
           const hasChildren = !isDivider && (st.subtasks || []).length > 0;
           const isCompleting = Boolean(completingTaskIds?.has(st.id));
           const isUnchecking = Boolean(uncheckingTaskIds?.has(st.id));
@@ -1117,6 +1180,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 />
               )}
               <div
+                data-origin-task-id={st.id}
                 data-slice-id={st.id}
                 data-slice-depth={depth}
                 draggable={!isRenaming}
@@ -1152,6 +1216,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 tabIndex={0}
                 onKeyDown={(e) => handleKeyDown(e, st.id)}
                 className={`group/st flex items-center justify-between py-1 px-2.5 rounded-full cursor-pointer outline-none transition-colors duration-150 ${
+                  locatedTaskId === st.id ? 'animate-locate-flash' : ''
+                } ${
                   isDragging
                     ? 'opacity-30 border border-dashed border-white/30'
                     : activeDropPlacement === 'inside'
@@ -1223,6 +1289,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         e.stopPropagation();
                         renamingTaskIdRef.current = st.id;
                         renameTaskValueRef.current = st.title;
+                        setRenamingInPinned(false);
                         setRenamingTaskId(st.id);
                         setRenameTaskValue(st.title);
                       }}
@@ -1234,6 +1301,14 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       }`}
                     >
                       {st.title}
+                      {st.pinned && (
+                        <span
+                          title="Pinned task"
+                          className="inline-flex items-center ml-1.5 text-white/35 align-middle"
+                        >
+                          <Pin className="w-3 h-3 inline shrink-0" strokeWidth={1.75} />
+                        </span>
+                      )}
                       {st.notes && st.notes.trim().length > 0 && (
                         <span
                           title="Open note for this subtask"
@@ -1264,9 +1339,28 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   )}
                 </div>
 
-                {/* Right actions: FullView + Copy + Move + Grip + Delete on hover */}
+                {/* Right actions: Pin + FullView + Copy + Move + Grip + Delete on hover */}
                 <div className="flex items-center justify-end shrink-0 ml-2 min-w-[28px]">
                   <div className="hidden group-hover/st:flex items-center gap-1 transition-opacity">
+                    {!isLockedCompletedView && onTogglePinTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTogglePinTask(st.id);
+                        }}
+                        title={st.pinned ? 'Unpin task' : 'Pin task'}
+                        className={`p-0.5 transition shrink-0 rounded hover:bg-white/10 ${
+                          st.pinned ? 'text-white' : 'text-white/40 hover:text-white'
+                        }`}
+                      >
+                        <Pin
+                          className="w-3.5 h-3.5"
+                          strokeWidth={1.75}
+                          fill={st.pinned ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1513,16 +1607,20 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             ) : (
               <h2
                 onClick={(e) => {
+                  if (isReadOnlyRootView) return;
                   e.stopPropagation();
                   startRenameHeader();
                 }}
                 onContextMenu={(e) => {
+                  if (isReadOnlyRootView) return;
                   e.preventDefault();
                   e.stopPropagation();
                   startRenameHeader();
                 }}
-                title="Click or right-click to rename"
-                className={`font-normal text-white tracking-tight break-words whitespace-normal px-2 animate-list-switch cursor-pointer transition-colors duration-150 hover:text-white/80 ${
+                title={isReadOnlyRootView ? undefined : 'Click or right-click to rename'}
+                className={`font-normal text-white tracking-tight break-words whitespace-normal px-2 animate-list-switch transition-colors duration-150 ${
+                  isReadOnlyRootView ? 'cursor-default' : 'cursor-pointer hover:text-white/80'
+                } ${
                   isCenterMode ? 'text-[clamp(26px,2.6vw,38px)]' : 'text-sm text-white/70'
                 }`}
               >
@@ -1637,32 +1735,413 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
         }}
         className="overflow-y-auto space-y-2.5 pr-1 flex-1 min-h-[160px] animate-list-switch scroll-smooth"
       >
-        {tasks.length === 0 ? (
-          !isCreatingTask && (
-            <div
-              onClick={() => {
-                if (isLockedCompletedView) return;
-                setIsCreatingTask(true);
-                newTaskTitleRef.current = '';
-                setNewTaskTitle('');
-                setTimeout(() => {
-                  const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
-                  if (input) input.focus({ preventScroll: true });
-                }, 30);
-              }}
-              className={`h-full min-h-[140px] flex items-center justify-center text-white/20 text-[clamp(15px,1.3vw,17px)] font-normal tracking-tight ${
-                isLockedCompletedView ? 'cursor-default' : 'cursor-pointer'
-              }`}
-            >
-              {isLockedCompletedView
-                ? 'No completed tasks yet'
-                : isDrilledDown
-                ? 'No subtasks in this view'
-                : 'No tasks in this list'}
-            </div>
-          )
-        ) : (
-          (() => {
+        {(() => {
+          const renderPinnedShortcutRow = (entry: PinnedTaskEntry) => {
+            const pt = entry.task;
+            const hasSubtasks = (pt.subtasks || []).length > 0;
+            const isRenamingThisPinned = renamingTaskId === pt.id && renamingInPinned;
+            const isCompleting = Boolean(completingTaskIds?.has(pt.id));
+            const isUnchecking = Boolean(uncheckingTaskIds?.has(pt.id));
+            const isExiting = Boolean(exitingTaskIds?.has(pt.id));
+            const visualCompleted = isUnchecking ? false : pt.completed || isCompleting;
+            const isExitingDown = isExiting && isCompleting;
+            const isExitingUp = isExiting && isUnchecking;
+
+            return (
+              <div
+                key={`pinned-row-${pt.id}`}
+                className={`flex flex-col transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isExitingDown
+                    ? 'opacity-0 translate-y-4 pointer-events-none'
+                    : isExitingUp
+                    ? 'opacity-0 -translate-y-3 pointer-events-none'
+                    : 'opacity-100 translate-y-0'
+                }`}
+              >
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTask(selectedTaskId === pt.id ? null : pt.id);
+                  }}
+                  className={`group/pin flex items-start justify-between gap-3.5 ${
+                    isCenterMode ? 'py-2.5 sm:py-3 px-5 sm:px-6' : 'py-2 px-3'
+                  } rounded-[28px] transition-all duration-200 outline-none cursor-pointer hover:bg-white/[0.03]`}
+                >
+                  <div className="flex items-start gap-4 sm:gap-5 flex-1 min-w-0">
+                    {/* Identical circular checkbox */}
+                    <div
+                      className={`flex items-center justify-center shrink-0 ${
+                        isCenterMode ? 'h-7 sm:h-8 w-7 sm:w-8' : 'h-5 w-5'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleTaskComplete(pt.id);
+                        }}
+                        className={`relative ${
+                          isCenterMode ? 'w-6 h-6 sm:w-7 sm:h-7' : 'w-4.5 h-4.5'
+                        } rounded-full border flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-[0.85] ${
+                          visualCompleted
+                            ? 'bg-white/30 border-transparent text-black/90 hover:bg-white/40'
+                            : 'border-white/50 hover:border-white bg-transparent'
+                        } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
+                      >
+                        {isCompleting && (
+                          <span className="pointer-events-none absolute inset-0 rounded-full border border-white/40 animate-check-ring" />
+                        )}
+                        {visualCompleted ? (
+                          <AnimatedCheckIcon
+                            className={isCenterMode ? 'w-3.5 h-3.5 sm:w-4 sm:h-4' : 'w-2.5 h-2.5'}
+                            animate={isCompleting}
+                          />
+                        ) : hasSubtasks ? (
+                          <span
+                            className={`${
+                              isCenterMode ? 'w-3 h-3 sm:w-3.5 sm:h-3.5' : 'w-2 h-2'
+                            } rounded-full border border-white/35 transition-colors`}
+                          />
+                        ) : null}
+                      </button>
+                    </div>
+
+                    {/* Title + optional subtle parent path for nested pinned subtasks */}
+                    <div className="flex flex-col flex-1 min-w-0">
+                      {isRenamingThisPinned ? (
+                        <input
+                          id={`rename-task-input-${pt.id}`}
+                          type="text"
+                          autoFocus
+                          spellCheck={false}
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          value={renameTaskValue}
+                          onChange={(e) => {
+                            renameTaskValueRef.current = e.target.value;
+                            setRenameTaskValue(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              if (renameTaskValueRef.current.trim()) {
+                                onRenameTask(pt.id, renameTaskValueRef.current.trim());
+                              }
+                              renamingTaskIdRef.current = null;
+                              setRenamingTaskId(null);
+                              setRenamingInPinned(false);
+                            } else if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              renamingTaskIdRef.current = null;
+                              setRenamingTaskId(null);
+                              setRenamingInPinned(false);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (renameTaskValueRef.current.trim()) {
+                              onRenameTask(pt.id, renameTaskValueRef.current.trim());
+                            }
+                            renamingTaskIdRef.current = null;
+                            setRenamingTaskId(null);
+                            setRenamingInPinned(false);
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className={`bg-transparent border-b border-white text-white font-normal focus:outline-none w-full [word-spacing:0.12em] tracking-[0.018em] ${
+                            isCenterMode
+                              ? 'text-lg sm:text-xl leading-7 sm:leading-8'
+                              : 'text-sm leading-5'
+                          }`}
+                        />
+                      ) : (
+                        <span
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            renamingTaskIdRef.current = pt.id;
+                            renameTaskValueRef.current = pt.title;
+                            setRenamingInPinned(true);
+                            setRenamingTaskId(pt.id);
+                            setRenameTaskValue(pt.title);
+                          }}
+                          title="Right-click to rename"
+                          className={`${
+                            isCenterMode
+                              ? 'text-lg sm:text-xl leading-7 sm:leading-8'
+                              : 'text-sm leading-5'
+                          } font-normal tracking-[0.018em] [word-spacing:0.12em] break-words whitespace-normal transition-all duration-300 ${
+                            visualCompleted
+                              ? 'line-through text-white/30'
+                              : 'text-white/80 group-hover/pin:text-white'
+                          }`}
+                        >
+                          {pt.title}
+                          {pt.notes && pt.notes.trim().length > 0 && (
+                            <span
+                              title="Open note for this task"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTask(pt.id);
+                                window.dispatchEvent(new CustomEvent('mintasker:open-notes'));
+                              }}
+                              className="inline-flex items-center ml-2 text-white/40 hover:text-white transition-colors cursor-pointer align-middle p-0.5 rounded hover:bg-white/10"
+                            >
+                              <FileText className={`${isCenterMode ? 'w-4 h-4' : 'w-3 h-3'} inline shrink-0`} />
+                            </span>
+                          )}
+                          {pt.attachments && pt.attachments.length > 0 && (
+                            <span
+                              title={`${pt.attachments.length} attachment${pt.attachments.length > 1 ? 's' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTask(pt.id);
+                                window.dispatchEvent(new CustomEvent('mintasker:open-notes'));
+                              }}
+                              className="inline-flex items-center ml-1.5 text-white/40 hover:text-white transition-colors cursor-pointer align-middle p-0.5 rounded hover:bg-white/10"
+                            >
+                              <Paperclip className={`${isCenterMode ? 'w-3.5 h-3.5' : 'w-3 h-3'} inline shrink-0`} />
+                            </span>
+                          )}
+                        </span>
+                      )}
+
+                      {entry.ancestorTitles.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onLocateTask?.(pt.id);
+                          }}
+                          title="Go to task location"
+                          className="text-left text-[11px] font-normal text-white/30 hover:text-white/65 transition-colors truncate mt-0.5"
+                        >
+                          {entry.ancestorTitles.join(' / ')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right actions: Hover controls + ALWAYS-VISIBLE arrow button to jump straight to task location */}
+                  <div
+                    className={`flex items-center justify-end gap-1 shrink-0 ${
+                      isCenterMode ? 'h-7 sm:h-8' : 'h-5'
+                    }`}
+                  >
+                    <div className="hidden group-hover/pin:flex items-center gap-1 transition-opacity">
+                      {onTogglePinTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePinTask(pt.id);
+                          }}
+                          title="Unpin task"
+                          className="p-1 text-white/80 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                        >
+                          <Pin className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} strokeWidth={1.75} fill="currentColor" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDrillDown(pt.id);
+                        }}
+                        title="Open full view"
+                        className="p-1 text-white/40 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                      >
+                        <FullViewIcon className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
+                      </button>
+                      {onCopyTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCopyTask(pt.id);
+                          }}
+                          title="Copy task (Ctrl+C)"
+                          className="p-1 text-white/40 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                        >
+                          <Copy className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
+                        </button>
+                      )}
+                      {onMoveTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMoveTask(pt.id);
+                          }}
+                          title="Move task to... (Ctrl+M)"
+                          className="p-1 text-white/40 hover:text-white transition shrink-0 rounded hover:bg-white/10"
+                        >
+                          <FolderInput className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteTask(pt.id);
+                        }}
+                        title="Delete task"
+                        className="p-1 text-white/40 hover:text-white transition shrink-0"
+                      >
+                        <Trash2 className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} />
+                      </button>
+                    </div>
+
+                    {/* Dedicated arrow to jump directly back to this exact task in its list */}
+                    {onLocateTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onLocateTask(pt.id);
+                        }}
+                        title="Go to exact task location"
+                        className="p-1 text-white/40 hover:text-white transition-all shrink-0 rounded-full hover:bg-white/10 active:scale-90"
+                      >
+                        <ArrowUpRight className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`} strokeWidth={1.75} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          };
+
+          // 1) DEDICATED PINNED VIEW (from Lists sidebar): grouped by source list with full separators & trace-back links
+          if (isPinnedView) {
+            if (pinnedListGroups.length === 0) {
+              return (
+                <div className="h-full min-h-[140px] flex items-center justify-center text-white/20 text-[clamp(15px,1.3vw,17px)] font-normal tracking-tight cursor-default">
+                  No pinned tasks yet
+                </div>
+              );
+            }
+
+            return (
+              <div className="flex flex-col pb-4">
+                {pinnedListGroups.map((group, groupIdx) => (
+                  <div
+                    key={group.listId}
+                    className={groupIdx > 0 ? 'border-t border-white/15 pt-4 mt-4' : ''}
+                  >
+                    {/* Clickable source list header with extending flat line */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectList?.(group.listId);
+                      }}
+                      title={`Open list "${group.listName}"`}
+                      className={`group/pgrp w-full flex items-center gap-2 pb-2 ${
+                        isCenterMode ? 'px-5 sm:px-6' : 'px-3'
+                      } text-white/50 hover:text-white transition-colors cursor-pointer select-none`}
+                    >
+                      <span className="text-xs font-medium tracking-wide truncate shrink-0">
+                        {group.listName}
+                      </span>
+                      <span className="text-[11px] font-normal tabular-nums text-white/25 shrink-0">
+                        {group.items.length}
+                      </span>
+                      <ArrowUpRight
+                        className="w-3 h-3 text-white/30 group-hover/pgrp:text-white/80 transition-colors shrink-0"
+                        strokeWidth={1.75}
+                      />
+                      <div className="flex-1 h-[1px] bg-white/15 group-hover/pgrp:bg-white/30 transition-colors ml-1" />
+                    </button>
+                    <div className="space-y-1">
+                      {group.items.map((entry) => renderPinnedShortcutRow(entry))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          }
+
+          // 2) TOP PINNED SECTION INSIDE A NORMAL LIST OR DRILLED-DOWN TASK
+          const pinnedScopeKey = isDrilledDown
+            ? `drill:${currentDrilledTask?.id || ''}`
+            : `list:${activeListId}`;
+          const isTopPinnedHidden = Boolean(collapsedPinnedScopes?.has(pinnedScopeKey));
+
+          const topPinnedSection =
+            !isLockedCompletedView && scopedPinnedEntries.length > 0 ? (
+              <div className="flex flex-col pb-3 mb-2 border-b border-white/15">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePinnedCollapsed?.(pinnedScopeKey);
+                  }}
+                  title={isTopPinnedHidden ? 'Show pinned' : 'Collapse pinned'}
+                  className={`group/pinhdr w-full flex items-center gap-2 py-1.5 ${
+                    isCenterMode ? 'px-5 sm:px-6' : 'px-3'
+                  } text-white/40 hover:text-white/75 transition-colors cursor-pointer select-none`}
+                >
+                  <ChevronRight
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                      isTopPinnedHidden ? '' : 'rotate-90'
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                  <Pin className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                  <span className="text-xs font-normal tracking-wide shrink-0">Pinned</span>
+                  <span className="text-xs font-normal tabular-nums text-white/25 shrink-0">
+                    {scopedPinnedEntries.length}
+                  </span>
+                  <div className="flex-1 h-[1px] bg-white/15 group-hover/pinhdr:bg-white/30 transition-colors ml-1" />
+                </button>
+                <div
+                  className={`accordion-wrapper ${
+                    isTopPinnedHidden ? 'accordion-closed' : 'accordion-open pt-1'
+                  }`}
+                >
+                  <div className="accordion-inner space-y-1">
+                    {scopedPinnedEntries.map((entry) => renderPinnedShortcutRow(entry))}
+                  </div>
+                </div>
+              </div>
+            ) : null;
+
+          if (tasks.length === 0) {
+            return (
+              <>
+                {topPinnedSection}
+                {!isCreatingTask && (
+                  <div
+                    onClick={() => {
+                      if (isReadOnlyRootView) return;
+                      setIsCreatingTask(true);
+                      newTaskTitleRef.current = '';
+                      setNewTaskTitle('');
+                      setTimeout(() => {
+                        const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+                        if (input) input.focus({ preventScroll: true });
+                      }, 30);
+                    }}
+                    className={`h-full min-h-[140px] flex items-center justify-center text-white/20 text-[clamp(15px,1.3vw,17px)] font-normal tracking-tight ${
+                      isReadOnlyRootView ? 'cursor-default' : 'cursor-pointer'
+                    }`}
+                  >
+                    {isLockedCompletedView
+                      ? 'No completed tasks yet'
+                      : isDrilledDown
+                      ? 'No subtasks in this view'
+                      : 'No tasks in this list'}
+                  </div>
+                )}
+              </>
+            );
+          }
+
+          return (
+            <>
+              {topPinnedSection}
+              {(() => {
           const firstDrilledCompletedIdx = isDrilledDown ? findFirstCompletedIndex(tasks) : -1;
           const activeScopeItems =
             firstDrilledCompletedIdx === -1 ? tasks : tasks.slice(0, firstDrilledCompletedIdx);
@@ -1752,7 +2231,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           const renderRootTaskNode = (task: Task, taskIndex: number) => {
             const isDivider = isDividerTask(task);
             const isDraggingTask = draggedTaskId === task.id;
-            const isRenamingThisTask = !isDivider && renamingTaskId === task.id;
+            const isRenamingThisTask = !isDivider && renamingTaskId === task.id && !renamingInPinned;
             const isCompleting = Boolean(completingTaskIds?.has(task.id));
             const isUnchecking = Boolean(uncheckingTaskIds?.has(task.id));
             const isExiting = Boolean(exitingTaskIds?.has(task.id));
@@ -1908,6 +2387,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   }`}
                 >
                 <div
+                  data-origin-task-id={task.id}
                   data-slice-id={task.id}
                   data-slice-depth={0}
                   draggable={!isRenamingThisTask}
@@ -1945,6 +2425,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   className={`group/main flex items-start justify-between gap-3.5 ${
                     isCenterMode ? 'py-3 sm:py-3.5 px-5 sm:px-6' : 'py-2 px-3'
                   } rounded-[28px] transition-all duration-200 outline-none cursor-grab active:cursor-grabbing ${
+                    locatedTaskId === task.id ? 'animate-locate-flash' : ''
+                  } ${
                     isDraggingTask
                       ? 'border border-dashed border-white/40'
                       : activeDropPlacement === 'inside'
@@ -2025,6 +2507,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           e.stopPropagation();
                           renamingTaskIdRef.current = task.id;
                           renameTaskValueRef.current = task.title;
+                          setRenamingInPinned(false);
                           setRenamingTaskId(task.id);
                           setRenameTaskValue(task.title);
                         }}
@@ -2040,6 +2523,14 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         }`}
                       >
                         {task.title}
+                        {task.pinned && (
+                          <span
+                            title="Pinned task"
+                            className="inline-flex items-center ml-2 text-white/35 align-middle"
+                          >
+                            <Pin className={`${isCenterMode ? 'w-3.5 h-3.5' : 'w-3 h-3'} inline shrink-0`} strokeWidth={1.75} />
+                          </span>
+                        )}
                         {task.notes && task.notes.trim().length > 0 && (
                           <span
                             title="Open note for this task"
@@ -2076,8 +2567,27 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       isCenterMode ? 'h-7 sm:h-8 min-w-[36px]' : 'h-5 min-w-[28px]'
                     }`}
                   >
-                    {/* Hover state: FullView + Copy + Move + Grip + Delete */}
+                    {/* Hover state: Pin + FullView + Copy + Move + Grip + Delete */}
                     <div className="hidden group-hover/main:flex items-center gap-1 transition-opacity">
+                      {!isLockedCompletedView && onTogglePinTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePinTask(task.id);
+                          }}
+                          title={task.pinned ? 'Unpin task' : 'Pin task'}
+                          className={`p-1 transition shrink-0 rounded hover:bg-white/10 ${
+                            task.pinned ? 'text-white' : 'text-white/40 hover:text-white'
+                          }`}
+                        >
+                          <Pin
+                            className={`${isCenterMode ? 'w-4 h-4' : 'w-3.5 h-3.5'}`}
+                            strokeWidth={1.75}
+                            fill={task.pinned ? 'currentColor' : 'none'}
+                          />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -2189,8 +2699,10 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               )}
             </>
           );
-          })()
-        )}
+          })()}
+            </>
+          );
+        })()}
 
         {/* Drop indicator when promoting a dragged subtask to the end of current level */}
         {dropTarget && 'scopeEnd' in dropTarget && (

@@ -122,6 +122,10 @@ function normalizeTaskForSync(t, listId, index) {
   };
   if (isDivider) normalized.type = 'divider';
   if (!isDivider) {
+    if (t?.pinned) {
+      normalized.pinned = true;
+      if (typeof t?.pinnedAt === 'string' && t.pinnedAt) normalized.pinnedAt = t.pinnedAt;
+    }
     const attachments = normalizeAttachmentsForSync(t?.attachments);
     if (attachments.length > 0) normalized.attachments = attachments;
   }

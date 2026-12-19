@@ -9,6 +9,9 @@ interface RightNotesViewProps {
   task: Task | null;
   activeList: TaskList | null;
   listStats?: ListTaskStats;
+  isPinnedView?: boolean;
+  pinnedCount?: number;
+  pinnedListCount?: number;
   isTaskSelected?: boolean;
   isFocusMode?: boolean;
   isCenterMode?: boolean;
@@ -28,6 +31,9 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
   task,
   activeList,
   listStats,
+  isPinnedView = false,
+  pinnedCount = 0,
+  pinnedListCount = 0,
   isTaskSelected = false,
   isFocusMode = false,
   isCenterMode = false,
@@ -45,7 +51,7 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
   const isTaskMode = !!task;
   const currentContent = isTaskMode ? (task?.notes || '') : (activeList?.description || '');
   const currentAttachments = isTaskMode ? (task?.attachments || []) : (activeList?.attachments || []);
-  const targetName = isTaskMode ? (task?.title || '') : (activeList?.name || '');
+  const targetName = isTaskMode ? (task?.title || '') : isPinnedView ? 'Pinned' : (activeList?.name || '');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const handleAddAttachment = (attachment: Attachment) => {
@@ -225,10 +231,25 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
       {/* Clean Plain Text Editor + Attachments */}
       <div
         className={`flex-1 min-h-0 flex flex-col transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          hasContext ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1.5 scale-[0.98] pointer-events-none'
+          hasContext || isPinnedView ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1.5 scale-[0.98] pointer-events-none'
         } ${isCenterMode ? 'min-h-[300px]' : 'min-h-[100px]'}`}
       >
-        {hasContext && (
+        {!hasContext && isPinnedView ? (
+          <div className="flex-1 flex flex-col justify-start gap-2 select-none">
+            <div
+              className={`flex items-center gap-2 font-normal text-white/35 tabular-nums tracking-wide ${
+                isCenterMode ? 'text-xs px-1' : 'text-[11px] px-0.5'
+              }`}
+            >
+              <span>{pinnedCount} pinned</span>
+              <span className="text-white/15">·</span>
+              <span>{pinnedListCount} {pinnedListCount === 1 ? 'list' : 'lists'}</span>
+            </div>
+            <p className={`text-white/25 font-normal ${isCenterMode ? 'text-sm px-1' : 'text-xs px-0.5'}`}>
+              Select a pinned task to view or edit its note.
+            </p>
+          </div>
+        ) : hasContext && (
           <>
             {/* Subtle dimmed task progress stats auto-displayed at top of List Note (note tổng) */}
             {!isTaskMode && listStats && (
