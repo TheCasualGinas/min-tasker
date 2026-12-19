@@ -38,7 +38,6 @@ import {
   isCompletedList,
   isDividerTask,
   getDividerLabel,
-  shouldRenderAutoCompletedDivider,
   findFirstCompletedIndex,
   ListTaskStats,
 } from '../utils/taskTree';
@@ -58,6 +57,8 @@ interface MobileShellProps {
   onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
   drawerExpandedIds?: Set<string>;
   onDrawerExpandedIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
+  collapsedCompletedIds?: Set<string>;
+  onToggleCompletedCollapsed?: (scopeId: string) => void;
   completingTaskIds?: Set<string>;
   uncheckingTaskIds?: Set<string>;
   exitingTaskIds?: Set<string>;
@@ -141,6 +142,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onExpandedTaskIdsChange,
   drawerExpandedIds: drawerExpandedIdsProp,
   onDrawerExpandedIdsChange,
+  collapsedCompletedIds,
+  onToggleCompletedCollapsed,
   completingTaskIds,
   uncheckingTaskIds,
   exitingTaskIds,
@@ -195,7 +198,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.23');
+  const [appVersion, setAppVersion] = useState<string>('1.0.24');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -1786,6 +1789,10 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
     const subGroupKey = `subtasks-${parentTask.id}`;
     const firstCompletedIdx = findFirstCompletedIndex(subtasks);
+    const activeSubtasks = firstCompletedIdx === -1 ? subtasks : subtasks.slice(0, firstCompletedIdx);
+    const completedSubtasks = firstCompletedIdx === -1 ? [] : subtasks.slice(firstCompletedIdx);
+    const completedRealCount = completedSubtasks.filter((c) => !isDividerTask(c)).length;
+    const isCompletedHidden = Boolean(collapsedCompletedIds?.has(parentTask.id));
 
     const renderAddSubtaskControl = () =>
       hasInlineInput ? (
@@ -1868,18 +1875,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           className="w-full flex items-center gap-2.5 py-2 pr-3 text-white/30 active:text-white/75 active:scale-[0.99] transition-all"
         >
           <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-          <div className="flex-1 h-[1px] bg-white/12" />
+          <div className="flex-1 h-[1px] bg-white/15" />
         </button>
       ) : null;
 
-    return (
-      <div
-        className={`accordion-wrapper ${
-          isExpanded ? 'accordion-open pt-1.5 pb-1' : 'accordion-closed'
-        }`}
-      >
-        <div className="accordion-inner space-y-1">
-          {subtasks.map((st, subIndex) => {
+    const renderSubtaskNode = (st: Task, subIndex: number) => {
             const isDivider = isDividerTask(st);
             const isRenaming = !isDivider && renamingTaskId === st.id;
             const hasChildren = !isDivider && (st.subtasks || []).length > 0;
@@ -1887,6 +1887,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             const isActionsOpen = activeActionTaskId === st.id;
             const isCompleting = Boolean(completingTaskIds?.has(st.id));
             const isUnchecking = Boolean(uncheckingTaskIds?.has(st.id));
+            const isExiting = Boolean(exitingTaskIds?.has(st.id));
             const visualCompleted = isUnchecking ? false : st.completed || isCompleting;
             const isBeingDragged =
               dragState?.kind === 'tree-task' && dragState.taskId === st.id;
@@ -1897,10 +1898,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               dragState.treeDropTarget.taskId === st.id
                 ? dragState.treeDropTarget.placement
                 : null;
-            const isAtCompletedSplit = firstCompletedIdx === subIndex;
-            const showAutoCompletedDivider =
-              shouldRenderAutoCompletedDivider(subtasks, subIndex) &&
-              !(isAtCompletedSplit && !hasInlineInput && isExpanded && subtasks.length > 0);
 
             if (isDivider) {
               const dividerLabel = getDividerLabel(st);
@@ -2042,17 +2039,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                   isBeingDragged ? 'opacity-30' : ''
                 }`}
               >
-                {/* When split into active & completed subtasks, keep Add Subtask right above completed subtasks! */}
-                {isAtCompletedSplit && renderAddSubtaskControl()}
-                {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
-                {showAutoCompletedDivider && (
-                  <div
-                    className="flex items-center py-1.5 pr-3 pointer-events-none select-none"
-                    style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
-                  >
-                    <div className="flex-1 h-[1px] bg-white/20" />
-                  </div>
-                )}
+                <div
+                  className={`flex flex-col transition-all duration-[220ms] ease-out ${
+                    isExiting ? 'opacity-0 translate-y-3 pointer-events-none' : 'opacity-100 translate-y-0'
+                  }`}
+                >
                 {dropPlacement === 'before' && (
                   <div
                     className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
@@ -2279,12 +2270,63 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 )}
 
                 {(hasChildren || hasChildInput) && renderSubtasks(st, depth + 1)}
+                </div>
               </div>
             );
-          })}
+    };
 
-          {/* Inline subtask input / + button at bottom when there are no completed subtasks */}
-          {firstCompletedIdx === -1 && renderAddSubtaskControl()}
+    return (
+      <div
+        className={`accordion-wrapper ${
+          isExpanded ? 'accordion-open pt-1.5 pb-1' : 'accordion-closed'
+        }`}
+      >
+        <div className="accordion-inner space-y-1">
+          {activeSubtasks.map((st, idx) => renderSubtaskNode(st, idx))}
+
+          {/* Add subtask bar / inline input right with active tasks (above Completed toggle!) */}
+          {renderAddSubtaskControl()}
+
+          {/* Single-line TickTick-style Hide/Show Completed toggle */}
+          {completedSubtasks.length > 0 && (
+            <div className="flex flex-col pt-0.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  clearPendingTap();
+                  onToggleCompletedCollapsed?.(parentTask.id);
+                }}
+                style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
+                className="w-full flex items-center gap-1.5 py-2 pr-3 text-white/35 active:text-white/75 transition-colors select-none"
+              >
+                <ChevronRight
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                    isCompletedHidden ? '' : 'rotate-90'
+                  }`}
+                  strokeWidth={1.75}
+                />
+                <span className="text-[0.72rem] font-normal tracking-wide shrink-0">
+                  {isCompletedHidden ? 'Completed' : 'Hide completed'}
+                </span>
+                <span className="text-[0.72rem] font-normal tabular-nums text-white/25 shrink-0">
+                  {completedRealCount}
+                </span>
+                <div className="flex-1 h-[1px] bg-white/15 ml-1" />
+              </button>
+              <div
+                className={`accordion-wrapper ${
+                  isCompletedHidden ? 'accordion-closed' : 'accordion-open pt-0.5'
+                }`}
+              >
+                <div className="accordion-inner space-y-1">
+                  {completedSubtasks.map((st, idx) =>
+                    renderSubtaskNode(st, firstCompletedIdx + idx)
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -2619,7 +2661,23 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               : 'No tasks yet'}
           </div>
         ) : (
-          scopeTasks.map((task, taskIndex) => {
+          (() => {
+          const firstDrilledCompletedIdx = isDrilledDown ? findFirstCompletedIndex(scopeTasks) : -1;
+          const activeScopeItems =
+            firstDrilledCompletedIdx === -1
+              ? scopeTasks
+              : scopeTasks.slice(0, firstDrilledCompletedIdx);
+          const completedScopeItems =
+            firstDrilledCompletedIdx === -1
+              ? []
+              : scopeTasks.slice(firstDrilledCompletedIdx);
+          const drilledScopeKey = currentDrilledTask?.id || '';
+          const isDrilledCompletedHidden = Boolean(
+            drilledScopeKey && collapsedCompletedIds?.has(drilledScopeKey)
+          );
+          const completedScopeRealCount = completedScopeItems.filter((c) => !isDividerTask(c)).length;
+
+          const renderScopeTaskNode = (task: Task, taskIndex: number) => {
             const isDivider = isDividerTask(task);
             const isRenaming = !isDivider && renamingTaskId === task.id;
             const hasSubtasks = !isDivider && (task.subtasks || []).length > 0;
@@ -2639,8 +2697,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               dragState.treeDropTarget.taskId === task.id
                 ? dragState.treeDropTarget.placement
                 : null;
-            const showAutoCompletedDivider =
-              isDrilledDown && shouldRenderAutoCompletedDivider(scopeTasks, taskIndex);
 
             if (isDivider) {
               const dividerLabel = getDividerLabel(task);
@@ -2775,12 +2831,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       : 'opacity-100 translate-y-0'
                   }`}
                 >
-                {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
-                {showAutoCompletedDivider && (
-                  <div className="flex items-center px-3 py-2 pointer-events-none select-none">
-                    <div className="flex-1 h-[1px] bg-white/25" />
-                  </div>
-                )}
                 {dropPlacement === 'before' && (
                   <div className="h-[2px] bg-white/80 rounded-full mx-2 my-0.5 pointer-events-none" />
                 )}
@@ -2996,7 +3046,52 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                 </div>
               </div>
             );
-          })
+          };
+
+          return (
+            <>
+              {activeScopeItems.map((task, idx) => renderScopeTaskNode(task, idx))}
+              {isDrilledDown && completedScopeItems.length > 0 && (
+                <div className="flex flex-col pt-1">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      clearPendingTap();
+                      if (drilledScopeKey) onToggleCompletedCollapsed?.(drilledScopeKey);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-white/35 active:text-white/75 transition-colors select-none"
+                  >
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        isDrilledCompletedHidden ? '' : 'rotate-90'
+                      }`}
+                      strokeWidth={1.75}
+                    />
+                    <span className="text-xs font-normal tracking-wide shrink-0">
+                      {isDrilledCompletedHidden ? 'Completed' : 'Hide completed'}
+                    </span>
+                    <span className="text-xs font-normal tabular-nums text-white/25 shrink-0">
+                      {completedScopeRealCount}
+                    </span>
+                    <div className="flex-1 h-[1px] bg-white/15 ml-1" />
+                  </button>
+                  <div
+                    className={`accordion-wrapper ${
+                      isDrilledCompletedHidden ? 'accordion-closed' : 'accordion-open pt-1'
+                    }`}
+                  >
+                    <div className="accordion-inner space-y-1.5">
+                      {completedScopeItems.map((task, idx) =>
+                        renderScopeTaskNode(task, firstDrilledCompletedIdx + idx)
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+          })()
         )}
         {dragState?.kind === 'tree-task' &&
           dragState.treeDropTarget &&

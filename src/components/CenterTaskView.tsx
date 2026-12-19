@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, Copy, FolderInput, Plus } from 'lucide-react';
+import { Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, ChevronRight, Copy, FolderInput, Plus } from 'lucide-react';
 import { Task } from '../types';
 import { saveTaskScrollTop } from '../utils/storage';
 import { consumeAndPlayTaskListFlip } from '../utils/flip';
@@ -9,7 +9,6 @@ import {
   isDividerTask,
   getDividerLabel,
   isCompletedList,
-  shouldRenderAutoCompletedDivider,
   findFirstCompletedIndex,
 } from '../utils/taskTree';
 
@@ -76,6 +75,8 @@ interface CenterTaskViewProps {
   drillDownTasks?: Task[];
   expandedTaskIds?: Set<string>;
   onExpandedTaskIdsChange?: React.Dispatch<React.SetStateAction<Set<string>>>;
+  collapsedCompletedIds?: Set<string>;
+  onToggleCompletedCollapsed?: (scopeId: string) => void;
   completingTaskIds?: Set<string>;
   uncheckingTaskIds?: Set<string>;
   exitingTaskIds?: Set<string>;
@@ -115,6 +116,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   drillDownTasks = [],
   expandedTaskIds: expandedTaskIdsProp,
   onExpandedTaskIdsChange,
+  collapsedCompletedIds,
+  onToggleCompletedCollapsed,
   completingTaskIds,
   uncheckingTaskIds,
   exitingTaskIds,
@@ -915,6 +918,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     if (subtasks.length === 0 && !hasInlineInput) return null;
 
     const firstCompletedIdx = findFirstCompletedIndex(subtasks);
+    const activeSubtasks = firstCompletedIdx === -1 ? subtasks : subtasks.slice(0, firstCompletedIdx);
+    const completedSubtasks = firstCompletedIdx === -1 ? [] : subtasks.slice(firstCompletedIdx);
+    const completedRealCount = completedSubtasks.filter((c) => !isDividerTask(c)).length;
+    const isCompletedHidden = Boolean(collapsedCompletedIds?.has(parentTask.id));
+
     const renderAddSubtaskControl = () =>
       hasInlineInput ? (
         <div
@@ -953,33 +961,23 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           className="group/addsub w-full flex items-center gap-2.5 py-2 pr-3 text-white/25 hover:text-white/65 active:scale-[0.99] transition-all cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-          <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
+          <div className="flex-1 h-[1px] bg-white/15 group-hover/addsub:bg-white/30 transition-colors" />
         </button>
       ) : null;
 
-    return (
-      <div
-        className={`accordion-wrapper ${
-          isExpanded || hasInlineInput ? 'accordion-open pt-2 pb-1' : 'accordion-closed'
-        }`}
-      >
-        <div className="accordion-inner space-y-1.5">
-        {subtasks.map((st, subIndex) => {
+    const renderSubtaskNode = (st: Task, subIndex: number) => {
           const isDivider = isDividerTask(st);
           const isDragging = draggedTaskId === st.id;
           const isRenaming = !isDivider && renamingTaskId === st.id;
           const hasChildren = !isDivider && (st.subtasks || []).length > 0;
           const isCompleting = Boolean(completingTaskIds?.has(st.id));
           const isUnchecking = Boolean(uncheckingTaskIds?.has(st.id));
+          const isExiting = Boolean(exitingTaskIds?.has(st.id));
           const visualCompleted = isUnchecking ? false : st.completed || isCompleting;
           const activeDropPlacement =
             dropTarget && 'taskId' in dropTarget && dropTarget.taskId === st.id
               ? dropTarget.placement
               : null;
-          const isAtCompletedSplit = firstCompletedIdx === subIndex;
-          const showAutoCompletedDivider =
-            shouldRenderAutoCompletedDivider(subtasks, subIndex) &&
-            !(isAtCompletedSplit && !hasInlineInput && isExpanded && subtasks.length > 0);
 
           if (isDivider) {
             const dividerLabel = getDividerLabel(st);
@@ -1107,17 +1105,11 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
           return (
             <div key={st.id} data-flip-id={st.id} className="flex flex-col relative animate-task-in">
-              {/* When split into active & completed subtasks, keep Add Subtask right above completed subtasks! */}
-              {isAtCompletedSplit && renderAddSubtaskControl()}
-              {/* Auto separator divider between incomplete subtasks above and completed subtasks below */}
-              {showAutoCompletedDivider && (
-                <div
-                  className="flex items-center gap-2.5 py-1.5 pr-3 pointer-events-none select-none"
-                  style={{ paddingLeft: `${depth * 20 + 8}px` }}
-                >
-                  <div className="flex-1 h-[1px] bg-white/20" />
-                </div>
-              )}
+              <div
+                className={`flex flex-col transition-all duration-[220ms] ease-out ${
+                  isExiting ? 'opacity-0 translate-y-3 pointer-events-none' : 'opacity-100 translate-y-0'
+                }`}
+              >
               {activeDropPlacement === 'before' && (
                 <div
                   className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
@@ -1338,12 +1330,61 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
               {/* Recursive child subtasks if any */}
               {(hasChildren || inlineSubtaskTaskId === st.id) && renderSubtasks(st, depth + 1)}
+              </div>
             </div>
           );
-        })}
+    };
 
-        {/* Inline subtask input / + button at bottom when there are no completed subtasks */}
-        {firstCompletedIdx === -1 && renderAddSubtaskControl()}
+    return (
+      <div
+        className={`accordion-wrapper ${
+          isExpanded || hasInlineInput ? 'accordion-open pt-2 pb-1' : 'accordion-closed'
+        }`}
+      >
+        <div className="accordion-inner space-y-1.5">
+          {activeSubtasks.map((st, idx) => renderSubtaskNode(st, idx))}
+
+          {/* Add subtask bar / inline input stays right with active tasks (above Completed toggle!) */}
+          {renderAddSubtaskControl()}
+
+          {/* Single-line TickTick-style Hide/Show Completed toggle */}
+          {completedSubtasks.length > 0 && (
+            <div className="flex flex-col pt-0.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleCompletedCollapsed?.(parentTask.id);
+                }}
+                style={{ paddingLeft: `${depth * 20 + 8}px` }}
+                title={isCompletedHidden ? 'Show completed' : 'Hide completed'}
+                className="group/comp w-full flex items-center gap-1.5 py-1.5 pr-3 text-white/30 hover:text-white/60 transition-colors cursor-pointer select-none"
+              >
+                <ChevronRight
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                    isCompletedHidden ? '' : 'rotate-90'
+                  }`}
+                  strokeWidth={1.75}
+                />
+                <span className="text-[11px] font-normal tracking-wide shrink-0">
+                  {isCompletedHidden ? 'Completed' : 'Hide completed'}
+                </span>
+                <span className="text-[11px] font-normal tabular-nums text-white/25 shrink-0">
+                  {completedRealCount}
+                </span>
+                <div className="flex-1 h-[1px] bg-white/15 group-hover/comp:bg-white/25 transition-colors ml-1" />
+              </button>
+              <div
+                className={`accordion-wrapper ${
+                  isCompletedHidden ? 'accordion-closed' : 'accordion-open pt-1'
+                }`}
+              >
+                <div className="accordion-inner space-y-1.5">
+                  {completedSubtasks.map((st, idx) => renderSubtaskNode(st, firstCompletedIdx + idx))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1623,6 +1664,16 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
         ) : (
           (() => {
           const firstDrilledCompletedIdx = isDrilledDown ? findFirstCompletedIndex(tasks) : -1;
+          const activeScopeItems =
+            firstDrilledCompletedIdx === -1 ? tasks : tasks.slice(0, firstDrilledCompletedIdx);
+          const completedScopeItems =
+            firstDrilledCompletedIdx === -1 ? [] : tasks.slice(firstDrilledCompletedIdx);
+          const drilledScopeKey = currentDrilledTask?.id || '';
+          const isDrilledCompletedHidden = Boolean(
+            drilledScopeKey && collapsedCompletedIds?.has(drilledScopeKey)
+          );
+          const completedScopeRealCount = completedScopeItems.filter((c) => !isDividerTask(c)).length;
+
           const renderDrilledAddControl = () => (
             <>
               {isDrilledDown && !isCreatingTask && tasks.length > 0 && (
@@ -1648,7 +1699,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   } text-white/25 hover:text-white/65 active:scale-[0.99] transition-all cursor-pointer`}
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-                  <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
+                  <div className="flex-1 h-[1px] bg-white/15 group-hover/addsub:bg-white/30 transition-colors" />
                 </button>
               )}
               {isDrilledDown && isCreatingTask && (
@@ -1698,7 +1749,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             </>
           );
 
-          return tasks.map((task, taskIndex) => {
+          const renderRootTaskNode = (task: Task, taskIndex: number) => {
             const isDivider = isDividerTask(task);
             const isDraggingTask = draggedTaskId === task.id;
             const isRenamingThisTask = !isDivider && renamingTaskId === task.id;
@@ -1712,12 +1763,6 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               dropTarget && 'taskId' in dropTarget && dropTarget.taskId === task.id
                 ? dropTarget.placement
                 : null;
-            const isAtDrilledCompletedSplit =
-              isDrilledDown && firstDrilledCompletedIdx === taskIndex;
-            const showAutoCompletedDivider =
-              isDrilledDown &&
-              shouldRenderAutoCompletedDivider(tasks, taskIndex) &&
-              !(isAtDrilledCompletedSplit && !isCreatingTask);
 
             if (isDivider) {
               const dividerLabel = getDividerLabel(task);
@@ -1848,16 +1893,6 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   isDraggingTask ? 'opacity-30' : 'animate-task-in'
                 }`}
               >
-                {/* When drilled-down subtasks are split, keep Add Subtask right above completed subtasks! */}
-                {isAtDrilledCompletedSplit && renderDrilledAddControl()}
-
-                {/* Auto separator divider when viewing drilled-down subtasks */}
-                {showAutoCompletedDivider && (
-                  <div className="flex items-center px-5 sm:px-6 py-2 pointer-events-none select-none">
-                    <div className="flex-1 h-[1px] bg-white/25" />
-                  </div>
-                )}
-
                 {activeDropPlacement === 'before' && (
                   <div className="h-[2px] bg-white/80 rounded-full mx-4 mb-1 pointer-events-none" />
                 )}
@@ -2106,7 +2141,54 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 </div>
               </div>
             );
-          });
+          };
+
+          return (
+            <>
+              {activeScopeItems.map((task, idx) => renderRootTaskNode(task, idx))}
+              {isDrilledDown && completedScopeItems.length > 0 && renderDrilledAddControl()}
+              {isDrilledDown && completedScopeItems.length > 0 && (
+                <div className="flex flex-col pt-1">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (drilledScopeKey) onToggleCompletedCollapsed?.(drilledScopeKey);
+                    }}
+                    title={isDrilledCompletedHidden ? 'Show completed' : 'Hide completed'}
+                    className={`group/comp w-full flex items-center gap-2 py-2 ${
+                      isCenterMode ? 'px-5 sm:px-6' : 'px-3'
+                    } text-white/30 hover:text-white/60 transition-colors cursor-pointer select-none`}
+                  >
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        isDrilledCompletedHidden ? '' : 'rotate-90'
+                      }`}
+                      strokeWidth={1.75}
+                    />
+                    <span className="text-xs font-normal tracking-wide shrink-0">
+                      {isDrilledCompletedHidden ? 'Completed' : 'Hide completed'}
+                    </span>
+                    <span className="text-xs font-normal tabular-nums text-white/25 shrink-0">
+                      {completedScopeRealCount}
+                    </span>
+                    <div className="flex-1 h-[1px] bg-white/15 group-hover/comp:bg-white/25 transition-colors ml-1" />
+                  </button>
+                  <div
+                    className={`accordion-wrapper ${
+                      isDrilledCompletedHidden ? 'accordion-closed' : 'accordion-open pt-1'
+                    }`}
+                  >
+                    <div className="accordion-inner space-y-2.5">
+                      {completedScopeItems.map((task, idx) =>
+                        renderRootTaskNode(task, firstDrilledCompletedIdx + idx)
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          );
           })()
         )}
 
@@ -2142,7 +2224,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               } text-white/25 hover:text-white/65 active:scale-[0.99] transition-all cursor-pointer`}
             >
               <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-              <div className="flex-1 h-[1px] bg-white/12 group-hover/addsub:bg-white/30 transition-colors" />
+              <div className="flex-1 h-[1px] bg-white/15 group-hover/addsub:bg-white/30 transition-colors" />
             </button>
           )}
 

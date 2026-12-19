@@ -58,6 +58,7 @@ export interface PersistedViewState {
   drillDownPath?: string[];
   expandedTaskIds?: string[];
   drawerExpandedIds?: string[];
+  collapsedCompletedIds?: string[];
   centerPanel?: PersistedPanelSlot;
   leftPanel?: PersistedPanelSlot;
   rightPanel?: PersistedPanelSlot;

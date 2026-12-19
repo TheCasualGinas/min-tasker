@@ -67,7 +67,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.23');
+  const [version, setVersion] = useState<string>('1.0.24');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -374,6 +374,29 @@ export const App: React.FC = () => {
           : []
       )
   );
+
+  // Per-parent "Hide Completed" collapsed section state (TickTick-style single-line toggle, persisted across restarts)
+  const [collapsedCompletedIds, setCollapsedCompletedIds] = useState<Set<string>>(
+    () =>
+      new Set(
+        Array.isArray(initialView.collapsedCompletedIds)
+          ? initialView.collapsedCompletedIds.filter((id): id is string => typeof id === 'string')
+          : []
+      )
+  );
+  const collapsedCompletedIdsRef = useRef<Set<string>>(collapsedCompletedIds);
+  useEffect(() => {
+    collapsedCompletedIdsRef.current = collapsedCompletedIds;
+  }, [collapsedCompletedIds]);
+
+  const handleToggleCompletedCollapsed = (scopeId: string) => {
+    setCollapsedCompletedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(scopeId)) next.delete(scopeId);
+      else next.add(scopeId);
+      return next;
+    });
+  };
 
   // 3-Panel Swapping Carousel (validated permutation restored from saved view)
   const initialPanels = (() => {
@@ -786,6 +809,7 @@ export const App: React.FC = () => {
       drillDownPath,
       expandedTaskIds: Array.from(expandedTaskIds),
       drawerExpandedIds: Array.from(drawerExpandedIds),
+      collapsedCompletedIds: Array.from(collapsedCompletedIds),
       centerPanel,
       leftPanel,
       rightPanel,
@@ -800,6 +824,7 @@ export const App: React.FC = () => {
     drillDownPath,
     expandedTaskIds,
     drawerExpandedIds,
+    collapsedCompletedIds,
     centerPanel,
     leftPanel,
     rightPanel,
@@ -1470,22 +1495,10 @@ export const App: React.FC = () => {
         setUncheckingTaskIds((prev) => new Set(prev).add(taskId));
       }
 
+      const parentScopeId = ctx.parentId;
       const pauseMs = nextCompleted ? 390 : 240;
-      scheduleAnimTimer(`${nextCompleted ? 'complete' : 'uncheck'}:${taskId}`, pauseMs, () => {
-        // Clear pending animation flag
-        if (nextCompleted) {
-          setCompletingTaskIds((prev) => {
-            const next = new Set(prev);
-            next.delete(taskId);
-            return next;
-          });
-        } else {
-          setUncheckingTaskIds((prev) => {
-            const next = new Set(prev);
-            next.delete(taskId);
-            return next;
-          });
-        }
+      const commitSubtaskToggle = () => {
+        cancelTaskAnim(taskId);
 
         const latestTasks = tasksRef.current;
         const latestTarget = findTaskById(latestTasks, taskId);
@@ -1531,6 +1544,16 @@ export const App: React.FC = () => {
         }
 
         setTasks(result.tasks);
+      };
+
+      scheduleAnimTimer(`${nextCompleted ? 'complete' : 'uncheck'}:${taskId}`, pauseMs, () => {
+        // When the parent's completed section is hidden, softly slide-down & fade out before tucking inside "Completed N"
+        if (nextCompleted && collapsedCompletedIdsRef.current.has(parentScopeId)) {
+          setExitingTaskIds((prev) => new Set(prev).add(taskId));
+          scheduleAnimTimer(`exit:${taskId}`, 220, commitSubtaskToggle);
+          return;
+        }
+        commitSubtaskToggle();
       });
       return;
     }
@@ -2304,6 +2327,8 @@ export const App: React.FC = () => {
           drillDownTasks={drillDownTasks}
           expandedTaskIds={expandedTaskIds}
           onExpandedTaskIdsChange={setExpandedTaskIds}
+          collapsedCompletedIds={collapsedCompletedIds}
+          onToggleCompletedCollapsed={handleToggleCompletedCollapsed}
           completingTaskIds={completingTaskIds}
           uncheckingTaskIds={uncheckingTaskIds}
           exitingTaskIds={exitingTaskIds}
@@ -2416,6 +2441,8 @@ export const App: React.FC = () => {
           onExpandedTaskIdsChange={setExpandedTaskIds}
           drawerExpandedIds={drawerExpandedIds}
           onDrawerExpandedIdsChange={setDrawerExpandedIds}
+          collapsedCompletedIds={collapsedCompletedIds}
+          onToggleCompletedCollapsed={handleToggleCompletedCollapsed}
           completingTaskIds={completingTaskIds}
           uncheckingTaskIds={uncheckingTaskIds}
           exitingTaskIds={exitingTaskIds}
