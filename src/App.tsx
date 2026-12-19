@@ -72,7 +72,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.25');
+  const [version, setVersion] = useState<string>('1.0.26');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -2516,6 +2516,8 @@ export const App: React.FC = () => {
           isTaskSelected={Boolean(selectedTaskId && selectedTask && selectedTask.id === selectedTaskId)}
           isFocusMode={isFocusMode}
           isCenterMode={isCenter}
+          isLeftOpen={isLeftOpen}
+          isRightOpen={isRightOpen}
           sidePosition={sidePosition}
           onSwapToCenter={onSwap}
           onUpdateTaskNotes={handleUpdateNotes}
@@ -2540,6 +2542,8 @@ export const App: React.FC = () => {
           searchQuery={searchQuery}
           isFocusMode={isFocusMode}
           isCenterMode={isCenter}
+          isLeftOpen={isLeftOpen}
+          isRightOpen={isRightOpen}
           sidePosition={sidePosition}
           onSwapToCenter={onSwap}
           onSearchChange={setSearchQuery}

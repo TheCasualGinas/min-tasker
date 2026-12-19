@@ -23,6 +23,8 @@ interface SidebarListsProps {
   searchQuery: string;
   isFocusMode?: boolean;
   isCenterMode?: boolean;
+  isLeftOpen?: boolean;
+  isRightOpen?: boolean;
   sidePosition?: 'left' | 'right' | 'center';
   onSwapToCenter?: () => void;
   onSearchChange: (query: string) => void;
@@ -43,6 +45,8 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
   searchQuery,
   isFocusMode = false,
   isCenterMode = false,
+  isLeftOpen = true,
+  isRightOpen = true,
   sidePosition = 'left',
   onSwapToCenter,
   onSearchChange,
@@ -115,10 +119,16 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
     <div
       className={`sidebar-lists-area group/panel relative ${
         isCenterMode
-          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[780px] max-h-[82vh] p-7 sm:p-9 flex flex-col select-none z-10 transition-[border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          ? `focus-card-area w-full flat-panel rounded-[44px] h-[76vh] min-h-[340px] max-h-[82vh] p-6 sm:p-8 flex flex-col overflow-hidden select-none z-10 transition-[border-color,max-width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isFocusMode ? 'flat-panel-frameless' : ''
+            } ${
+              !isLeftOpen && !isRightOpen
+                ? 'max-w-[880px]'
+                : !isLeftOpen || !isRightOpen
+                ? 'max-w-[800px]'
+                : 'max-w-[740px]'
             }`
-          : 'w-full max-h-[66vh] h-auto flat-panel rounded-3xl p-4 flex flex-col shrink-0 my-auto overflow-hidden select-none z-20 cursor-pointer'
+          : 'w-full h-[46vh] min-h-[220px] max-h-[48vh] flat-panel rounded-3xl p-4 flex flex-col shrink-0 my-auto overflow-hidden select-none z-20 cursor-pointer'
       }`}
     >
       {/* Small swap arrow when hovered on side panel */}
@@ -181,7 +191,7 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
 
       {/* Search Results */}
       {isSearching ? (
-        <div className="overflow-y-auto space-y-1 pr-1 flex-1 min-h-[160px]">
+        <div className="overflow-y-auto space-y-1 pr-1 flex-1 min-h-0">
           {searchResults.length === 0 ? (
             <div className="text-xs text-white/35 p-3 text-center">
               No matching tasks
@@ -212,7 +222,7 @@ export const SidebarLists: React.FC<SidebarListsProps> = ({
         </div>
       ) : (
         /* Draggable List Collections */
-        <div className="overflow-y-auto space-y-1 pr-1 flex-1 min-h-[160px]">
+        <div className="overflow-y-auto space-y-1 pr-1 flex-1 min-h-0">
           {/* Dedicated Pinned view tab separated cleanly with a line below */}
           <div
             onClick={() => onSelectList(PINNED_LIST_ID)}

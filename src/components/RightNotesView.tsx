@@ -15,6 +15,8 @@ interface RightNotesViewProps {
   isTaskSelected?: boolean;
   isFocusMode?: boolean;
   isCenterMode?: boolean;
+  isLeftOpen?: boolean;
+  isRightOpen?: boolean;
   sidePosition?: 'left' | 'right' | 'center';
   onUpdateTaskNotes: (notes: string) => void;
   onUpdateListDescription: (listId: string, description: string) => void;
@@ -37,6 +39,8 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
   isTaskSelected = false,
   isFocusMode = false,
   isCenterMode = false,
+  isLeftOpen = true,
+  isRightOpen = true,
   sidePosition = 'right',
   onUpdateTaskNotes,
   onUpdateListDescription,
@@ -147,10 +151,16 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
     <div
       className={`notes-panel-area group/panel relative ${
         isCenterMode
-          ? `focus-card-area w-full flat-panel rounded-[46px] max-w-[820px] max-h-[82vh] p-7 sm:p-10 flex flex-col overflow-hidden select-text z-10 transition-[border-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          ? `focus-card-area w-full flat-panel rounded-[44px] h-[76vh] min-h-[340px] max-h-[82vh] p-6 sm:p-8 flex flex-col overflow-hidden select-text z-10 transition-[border-color,max-width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isFocusMode ? 'flat-panel-frameless' : ''
+            } ${
+              !isLeftOpen && !isRightOpen
+                ? 'max-w-[880px]'
+                : !isLeftOpen || !isRightOpen
+                ? 'max-w-[800px]'
+                : 'max-w-[740px]'
             }`
-          : 'w-full max-h-[66vh] h-auto flat-panel rounded-3xl p-5 flex flex-col shrink-0 my-auto overflow-hidden cursor-text select-text'
+          : 'w-full h-[46vh] min-h-[220px] max-h-[48vh] flat-panel rounded-3xl p-4 flex flex-col shrink-0 my-auto overflow-hidden cursor-text select-text'
       }`}
     >
       {/* Small swap arrow when hovered on side panel */}
@@ -232,7 +242,7 @@ export const RightNotesView: React.FC<RightNotesViewProps> = ({
       <div
         className={`flex-1 min-h-0 flex flex-col transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           hasContext || isPinnedView ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1.5 scale-[0.98] pointer-events-none'
-        } ${isCenterMode ? 'min-h-[300px]' : 'min-h-[100px]'}`}
+        }`}
       >
         {!hasContext && isPinnedView ? (
           <div className="flex-1 flex flex-col justify-start gap-2 select-none">

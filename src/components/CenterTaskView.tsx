@@ -985,12 +985,13 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     const completedSubtasks = firstCompletedIdx === -1 ? [] : subtasks.slice(firstCompletedIdx);
     const completedRealCount = completedSubtasks.filter((c) => !isDividerTask(c)).length;
     const isCompletedHidden = Boolean(collapsedCompletedIds?.has(parentTask.id));
+    const subIndentPx = isCenterMode ? depth * 20 + 8 : Math.min(depth, 3) * 12 + 4;
 
     const renderAddSubtaskControl = () =>
       hasInlineInput ? (
         <div
           className="pt-2 pb-1 flex items-center gap-2.5 animate-task-in"
-          style={{ paddingLeft: `${depth * 20 + 8}px` }}
+          style={{ paddingLeft: `${subIndentPx}px` }}
         >
           <LShapeIcon className="w-3.5 h-3.5 text-white/40 shrink-0" />
           <input
@@ -1018,7 +1019,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             e.stopPropagation();
             openInlineSubtaskForParent(parentTask.id);
           }}
-          style={{ paddingLeft: `${depth * 20 + 8}px` }}
+          style={{ paddingLeft: `${subIndentPx}px` }}
           aria-label="Add new subtask"
           title="Add new subtask"
           className="group/addsub w-full flex items-center gap-2.5 py-2 pr-3 text-white/25 hover:text-white/65 active:scale-[0.99] transition-all cursor-pointer"
@@ -1050,7 +1051,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 {activeDropPlacement === 'before' && (
                   <div
                     className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
-                    style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                    style={{ marginLeft: `${subIndentPx}px`, marginRight: '8px' }}
                   />
                 )}
                 <div
@@ -1084,7 +1085,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     startRenamingDivider(st);
                   }}
                   title="Right-click to name divider"
-                  style={{ paddingLeft: `${depth * 20 + 8}px` }}
+                  style={{ paddingLeft: `${subIndentPx}px` }}
                   className={`group/div flex items-end gap-2.5 py-2 pr-2.5 rounded-2xl cursor-grab active:cursor-grabbing transition-opacity ${
                     isDragging ? 'opacity-30' : ''
                   }`}
@@ -1159,7 +1160,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 {activeDropPlacement === 'after' && (
                   <div
                     className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
-                    style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                    style={{ marginLeft: `${subIndentPx}px`, marginRight: '8px' }}
                   />
                 )}
               </div>
@@ -1176,7 +1177,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               {activeDropPlacement === 'before' && (
                 <div
                   className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
-                  style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                  style={{ marginLeft: `${subIndentPx}px`, marginRight: '8px' }}
                 />
               )}
               <div
@@ -1225,7 +1226,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     : 'hover:bg-white/[0.03]'
                 }`}
                 style={{
-                  paddingLeft: `${depth * 20 + 8}px`,
+                  paddingLeft: `${subIndentPx}px`,
                 }}
               >
                 <div className="flex items-start gap-3 flex-1 min-w-0 pr-2">
@@ -1418,7 +1419,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
               {activeDropPlacement === 'after' && (
                 <div
                   className="h-[2px] bg-white/80 rounded-full my-0.5 pointer-events-none"
-                  style={{ marginLeft: `${depth * 20 + 8}px`, marginRight: '8px' }}
+                  style={{ marginLeft: `${subIndentPx}px`, marginRight: '8px' }}
                 />
               )}
 
@@ -1450,7 +1451,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   e.stopPropagation();
                   onToggleCompletedCollapsed?.(parentTask.id);
                 }}
-                style={{ paddingLeft: `${depth * 20 + 8}px` }}
+                style={{ paddingLeft: `${subIndentPx}px` }}
                 title={isCompletedHidden ? 'Show completed' : 'Hide completed'}
                 className="group/comp w-full flex items-center gap-1.5 py-1.5 pr-3 text-white/30 hover:text-white/60 transition-colors cursor-pointer select-none"
               >
@@ -1499,7 +1500,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       }}
       className={`focus-card-area group/panel relative ${
         isCenterMode
-          ? `w-full flat-panel flex flex-col overflow-hidden select-none z-10 max-h-[82vh] p-6 sm:p-8 rounded-[44px] transition-[border-color,max-width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          ? `w-full flat-panel flex flex-col overflow-hidden select-none z-10 h-[76vh] min-h-[340px] max-h-[82vh] p-6 sm:p-8 rounded-[44px] transition-[border-color,max-width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isFocusMode ? 'flat-panel-frameless' : ''
             } ${
               !isLeftOpen && !isRightOpen
@@ -1508,7 +1509,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 ? 'max-w-[800px]'
                 : 'max-w-[740px]'
             }`
-          : 'w-full max-h-[66vh] h-auto flat-panel rounded-3xl p-5 flex flex-col shrink-0 my-auto overflow-hidden cursor-pointer select-none'
+          : 'w-full h-[46vh] min-h-[220px] max-h-[48vh] flat-panel rounded-3xl p-4 flex flex-col shrink-0 my-auto overflow-hidden cursor-pointer select-none'
       }`}
     >
       {/* Small swap arrow when hovered on side panel */}
@@ -1733,7 +1734,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             onSelectTask(null);
           }
         }}
-        className="overflow-y-auto space-y-2.5 pr-1 flex-1 min-h-[160px] animate-list-switch scroll-smooth"
+        className="overflow-y-auto space-y-2.5 pr-1 flex-1 min-h-0 animate-list-switch scroll-smooth"
       >
         {(() => {
           const renderPinnedShortcutRow = (entry: PinnedTaskEntry) => {
