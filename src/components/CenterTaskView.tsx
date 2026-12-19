@@ -1186,7 +1186,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       }}
                       className={`relative w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-[0.85] ${
                         visualCompleted
-                          ? 'bg-white/30 border-white/35 text-black/90 hover:bg-white/40'
+                          ? 'bg-white/30 border-transparent text-black/90 hover:bg-white/40'
                           : 'border-white/45 hover:border-white bg-transparent'
                       } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                     >
@@ -1934,7 +1934,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           isCenterMode ? 'w-6 h-6 sm:w-7 sm:h-7' : 'w-4.5 h-4.5'
                         } rounded-full border flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-[0.85] ${
                           visualCompleted
-                            ? 'bg-white/30 border-white/35 text-black/90 hover:bg-white/40'
+                            ? 'bg-white/30 border-transparent text-black/90 hover:bg-white/40'
                             : 'border-white/50 hover:border-white bg-transparent'
                         } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                       >

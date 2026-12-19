@@ -195,7 +195,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.22');
+  const [appVersion, setAppVersion] = useState<string>('1.0.23');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -2100,7 +2100,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         }}
                         className={`relative w-5 h-5 rounded-full border-[1.75px] flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-90 ${
                           visualCompleted
-                            ? 'bg-white/30 border-white/35 text-black/90'
+                            ? 'bg-white/30 border-transparent text-black/90'
                             : 'border-white/50 bg-transparent'
                         } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                       >
@@ -2818,7 +2818,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                         }}
                         className={`relative w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all duration-[250ms] active:scale-90 ${
                           visualCompleted
-                            ? 'bg-white/30 border-white/35 text-black/90'
+                            ? 'bg-white/30 border-transparent text-black/90'
                             : 'border-white/55 bg-transparent'
                         } ${isUnchecking ? 'animate-uncheck-pop' : ''}`}
                       >
