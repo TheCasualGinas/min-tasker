@@ -55,6 +55,7 @@ import {
   moveTaskRelativeInTree,
   DropPlacement,
   formatTaskAsMarkdown,
+  parsePastedTaskList,
   computeListTaskStats,
 } from './utils/taskTree';
 import { playCompleteSound, playUncheckSound } from './utils/sound';
@@ -72,7 +73,7 @@ const BottomLeftCornerControls: React.FC<BottomLeftCornerControlsProps> = ({
   onOpenExistingFolder,
   onCreateNewFolder,
 }) => {
-  const [version, setVersion] = useState<string>('1.0.26');
+  const [version, setVersion] = useState<string>('1.0.27');
   const [updateState, setUpdateState] = useState<{
     status: string;
     version?: string;
@@ -478,6 +479,8 @@ export const App: React.FC = () => {
   const [copiedTask, setCopiedTask] = useState<Task | null>(null);
   const copiedTaskRef = useRef<Task | null>(copiedTask);
   copiedTaskRef.current = copiedTask;
+  const lastCopiedMarkdownRef = useRef<string>('');
+  const lastGlobalPasteAtRef = useRef<number>(0);
 
   const [movingTaskId, setMovingTaskId] = useState<string | null>(null);
   const movingTaskIdRef = useRef<string | null>(movingTaskId);
@@ -1010,10 +1013,26 @@ export const App: React.FC = () => {
           }
         }
 
-        // Ctrl + V: Paste previously copied task into current view (or right below selected task)
+        // Ctrl + V: Paste either copied Min Tasker task OR an external bullet/dash/numbered list as "Pasted Tasks"
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && !e.shiftKey && !e.altKey) {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+            e.preventDefault();
+            lastGlobalPasteAtRef.current = Date.now();
+            navigator.clipboard
+              .readText()
+              .then((clipText) => {
+                handleExternalOrInternalPaste(clipText || '');
+              })
+              .catch(() => {
+                if (copiedTaskRef.current) {
+                  handlePasteTask();
+                }
+              });
+            return;
+          }
           if (copiedTaskRef.current) {
             e.preventDefault();
+            lastGlobalPasteAtRef.current = Date.now();
             handlePasteTask();
             return;
           }
@@ -1151,8 +1170,30 @@ export const App: React.FC = () => {
       }
     };
 
+    const handleGlobalPaste = (e: ClipboardEvent) => {
+      if (Date.now() - lastGlobalPasteAtRef.current < 160) return;
+      const activeEl = document.activeElement;
+      const isInputFocused =
+        activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          (activeEl as HTMLElement).isContentEditable);
+      if (isInputFocused) return;
+
+      const text = e.clipboardData?.getData('text/plain') || '';
+      const handled = handleExternalOrInternalPaste(text);
+      if (handled) {
+        e.preventDefault();
+        lastGlobalPasteAtRef.current = Date.now();
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('paste', handleGlobalPaste);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('paste', handleGlobalPaste);
+    };
   }, []);
 
   // Subtle transient zoom indicator (e.g. "85%") when using Ctrl +/-/0 or Ctrl + Wheel
@@ -1979,8 +2020,10 @@ export const App: React.FC = () => {
     const task = findTaskById(tasksRef.current, taskId);
     if (!task) return;
     const snapshot: Task = JSON.parse(JSON.stringify(task));
+    const mdText = formatTaskAsMarkdown(snapshot);
+    lastCopiedMarkdownRef.current = mdText;
     setCopiedTask(snapshot);
-    writeSystemClipboard(formatTaskAsMarkdown(snapshot));
+    writeSystemClipboard(mdText);
 
     const short = formatShortTitle(snapshot.title);
     showActionToast(isMobileRef.current ? `Copied "${short}"` : `Copied "${short}" · Ctrl+V to paste`);
@@ -2058,6 +2101,94 @@ export const App: React.FC = () => {
         })
       );
     }
+  };
+
+  // Paste a multi-item bullet/dash/numbered text list as a single "Pasted Tasks" parent with all parsed subtasks
+  const handlePasteListText = (rawText: string, explicitParentTaskId?: string | null): boolean => {
+    const curDrill = drillDownPathRef.current;
+    const drilledParentId = curDrill.length > 0 ? curDrill[curDrill.length - 1] : null;
+    const effectiveParentId = explicitParentTaskId || drilledParentId;
+
+    let targetListId = activeListIdRef.current;
+    let rootBefore: Task | null = null;
+
+    if (effectiveParentId) {
+      const parentPath = findTaskPath(tasksRef.current, effectiveParentId);
+      rootBefore = parentPath && parentPath.length > 0 ? parentPath[0] : null;
+      if (rootBefore?.listId) targetListId = rootBefore.listId;
+      if (isPinnedList(targetListId)) return false;
+    } else {
+      if (isCompletedList(targetListId) || isPinnedList(targetListId)) return false;
+      if (!targetListId && listsRef.current.length === 0) {
+        const defaultList: TaskList = ensureCompletedList([
+          { id: `list-${Date.now()}`, name: 'My List' },
+        ])[0];
+        setLists(ensureCompletedList([defaultList]));
+        targetListId = defaultList.id;
+        setActiveListId(defaultList.id);
+      }
+    }
+
+    const parsed = parsePastedTaskList(rawText, targetListId, 'Pasted Tasks');
+    if (!parsed) return false;
+
+    takeSnapshot();
+    lastEditedRootTaskIdRef.current = parsed.parentTask.id;
+
+    if (effectiveParentId) {
+      const updated = addSubtaskAndSyncAncestors(
+        tasksRef.current,
+        effectiveParentId,
+        parsed.parentTask
+      );
+      if (rootBefore && isCompletedList(rootBefore.listId)) {
+        const updatedRoot = findTaskById(updated, rootBefore.id);
+        if (updatedRoot) {
+          restoreRootTaskFromCompleted(updated, updatedRoot, {
+            followRestoredTask: curDrill.length > 0,
+          });
+        } else {
+          setTasks(updated);
+        }
+      } else {
+        setTasks(updated);
+      }
+    } else {
+      setTasks((prev) =>
+        sortListTasksByLeadingNumber([...prev, parsed.parentTask], targetListId)
+      );
+    }
+
+    setExpandedTaskIds((prev) => {
+      const next = new Set(prev);
+      if (effectiveParentId) next.add(effectiveParentId);
+      for (const id of parsed.expandIds) next.add(id);
+      return next;
+    });
+    setSelectedTaskId(parsed.parentTask.id);
+    showActionToast(`Pasted ${parsed.itemCount} subtasks`);
+    return true;
+  };
+
+  // Decide between pasting the internal copied Min Tasker task vs parsing a newly copied external list
+  const handleExternalOrInternalPaste = (clipText: string): boolean => {
+    const trimmed = (clipText || '').trim();
+    const copied = copiedTaskRef.current;
+    const copiedMd = lastCopiedMarkdownRef.current.trim();
+
+    // If OS clipboard still matches the task copied inside Min Tasker (or clipboard text is empty), paste that task directly
+    if (copied && (!trimmed || (copiedMd && trimmed === copiedMd))) {
+      handlePasteTask();
+      return true;
+    }
+
+    // Otherwise check if the pasted text is a bullet/dash/numbered list -> convert to "Pasted Tasks" with subtasks
+    if (trimmed && handlePasteListText(clipText)) {
+      if (copied) setCopiedTask(null);
+      return true;
+    }
+
+    return false;
   };
 
   // Paste previously copied task into current scope (or immediately below selected task)
@@ -2498,6 +2629,7 @@ export const App: React.FC = () => {
           onInsertDivider={handleInsertDivider}
           onCopyTask={handleCopyTask}
           onMoveTask={(taskId) => setMovingTaskId(taskId)}
+          onPasteListText={handlePasteListText}
           onTogglePinTask={handleTogglePinTask}
           onLocateTask={handleLocateTask}
           onSelectList={handleSelectList}
@@ -2636,6 +2768,7 @@ export const App: React.FC = () => {
           onInsertDivider={handleInsertDivider}
           onCopyTask={handleCopyTask}
           onPasteTask={handlePasteTask}
+          onPasteListText={handlePasteListText}
           onClearCopiedTask={() => setCopiedTask(null)}
           onMoveTask={(taskId) => setMovingTaskId(taskId)}
           onTogglePinTask={handleTogglePinTask}

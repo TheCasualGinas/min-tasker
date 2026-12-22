@@ -113,6 +113,7 @@ interface CenterTaskViewProps {
   onInsertDivider?: (targetTaskId?: string | null, placement?: 'before' | 'after' | 'end') => void;
   onCopyTask?: (taskId: string) => void;
   onMoveTask?: (taskId: string) => void;
+  onPasteListText?: (rawText: string, parentTaskId?: string | null) => boolean;
   onTogglePinTask?: (taskId: string) => void;
   onLocateTask?: (taskId: string) => void;
   onSelectList?: (listId: string) => void;
@@ -162,6 +163,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   onInsertDivider,
   onCopyTask,
   onMoveTask,
+  onPasteListText,
   onTogglePinTask,
   onLocateTask,
   onSelectList,
@@ -1006,6 +1008,15 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             onChange={(e) => {
               subtaskTextRef.current = e.target.value;
               setSubtaskText(e.target.value);
+            }}
+            onPaste={(e) => {
+              const pasted = e.clipboardData?.getData('text/plain') || '';
+              if (pasted && onPasteListText?.(pasted, parentTask.id)) {
+                e.preventDefault();
+                subtaskTextRef.current = '';
+                setSubtaskText('');
+                setInlineSubtaskTaskId(null);
+              }
             }}
             onKeyDown={(e) => handleSubtaskKeyDown(e, parentTask)}
             onBlur={() => handleSubtaskBlur(parentTask.id)}
@@ -2214,6 +2225,15 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           newTaskTitleRef.current = e.target.value;
                           setNewTaskTitle(e.target.value);
                         }}
+                        onPaste={(e) => {
+                          const pasted = e.clipboardData?.getData('text/plain') || '';
+                          if (pasted && onPasteListText?.(pasted)) {
+                            e.preventDefault();
+                            newTaskTitleRef.current = '';
+                            setNewTaskTitle('');
+                            setIsCreatingTask(false);
+                          }
+                        }}
                         onKeyDown={handleNewTaskKeyDown}
                         onBlur={handleNewTaskBlur}
                         className={`bg-transparent border-none text-white font-normal focus:outline-none w-full [word-spacing:0.18em] tracking-[0.02em] ${
@@ -2773,6 +2793,15 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   onChange={(e) => {
                     newTaskTitleRef.current = e.target.value;
                     setNewTaskTitle(e.target.value);
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text/plain') || '';
+                    if (pasted && onPasteListText?.(pasted)) {
+                      e.preventDefault();
+                      newTaskTitleRef.current = '';
+                      setNewTaskTitle('');
+                      setIsCreatingTask(false);
+                    }
                   }}
                   onKeyDown={handleNewTaskKeyDown}
                   onBlur={handleNewTaskBlur}

@@ -107,6 +107,7 @@ interface MobileShellProps {
   onInsertDivider?: (targetTaskId?: string | null, placement?: 'before' | 'after' | 'end') => void;
   onCopyTask?: (taskId: string) => void;
   onPasteTask?: () => void;
+  onPasteListText?: (rawText: string, parentTaskId?: string | null) => boolean;
   onClearCopiedTask?: () => void;
   onMoveTask?: (taskId: string) => void;
   onTogglePinTask?: (taskId: string) => void;
@@ -200,6 +201,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   onInsertDivider,
   onCopyTask,
   onPasteTask,
+  onPasteListText,
   onClearCopiedTask,
   onMoveTask,
   onTogglePinTask,
@@ -221,7 +223,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.26');
+  const [appVersion, setAppVersion] = useState<string>('1.0.27');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -1891,6 +1893,16 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             onChange={(e) => {
               inlineSubtaskTextRef.current = e.target.value;
               setInlineSubtaskText(e.target.value);
+            }}
+            onPaste={(e) => {
+              const pasted = e.clipboardData?.getData('text/plain') || '';
+              if (pasted && onPasteListText?.(pasted, parentTask.id)) {
+                e.preventDefault();
+                inlineSubtaskTextRef.current = '';
+                setInlineSubtaskText('');
+                inlineSubtaskParentRef.current = null;
+                setInlineSubtaskParentId(null);
+              }
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.keyCode === 13) {
@@ -3744,6 +3756,15 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             onChange={(e) => {
               draftTextRef.current = e.target.value;
               setDraftText(e.target.value);
+            }}
+            onPaste={(e) => {
+              const pasted = e.clipboardData?.getData('text/plain') || '';
+              if (pasted && onPasteListText?.(pasted)) {
+                e.preventDefault();
+                draftTextRef.current = '';
+                setDraftText('');
+                draftInputRef.current?.blur();
+              }
             }}
             onKeyDown={handleDraftKeyDown}
             onBlur={() => {

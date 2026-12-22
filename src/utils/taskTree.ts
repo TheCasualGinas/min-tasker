@@ -928,3 +928,168 @@ export function formatTaskAsMarkdown(task: Task, depth = 0): string {
 
   return lines.join('\n');
 }
+
+export interface ParsedPastedListResult {
+  parentTask: Task;
+  itemCount: number;
+  expandIds: string[];
+}
+
+/**
+ * Parses a pasted plain-text list containing dashes (-, –, —, *, +), unicode bullets (•, ◦, ▪, etc.),
+ * markdown checkboxes (- [ ] / - [x]), or numbered items (1., 2), 3 -, (1)) — including nested indentation —
+ * into a single "Pasted Tasks" parent task with all parsed subtasks.
+ * Returns null if the text is not a recognized multi-item list (at least 2 list items).
+ */
+export function parsePastedTaskList(
+  rawText: string,
+  listId: string,
+  parentTitle = 'Pasted Tasks'
+): ParsedPastedListResult | null {
+  if (!rawText || typeof rawText !== 'string') return null;
+
+  const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
+  const nonEmptyLines = lines.filter((line) => line.trim().length > 0);
+  if (nonEmptyLines.length < 2) return null;
+
+  const checkboxPattern = /^(\s*)(?:[-*+•◦▪▫‣⁃·●○–—]\s+)?\[([ xX])\]\s+(.+)$/;
+  const bulletPattern = /^(\s*)[-–—*+•◦▪▫‣⁃·●○]\s+(.+)$/;
+  const numberedPattern = /^(\s*)(?:\(?\d+(?:\.\d+)*[.)]|\d+\s*[-–—])\s+(.+)$/;
+
+  interface RawParsedItem {
+    indent: number;
+    title: string;
+    completed: boolean;
+  }
+
+  const measureIndent = (ws: string): number => {
+    let width = 0;
+    for (let i = 0; i < ws.length; i++) {
+      width += ws[i] === '\t' ? 2 : 1;
+    }
+    return width;
+  };
+
+  const parsed: RawParsedItem[] = [];
+  let matchedCount = 0;
+
+  for (const rawLine of nonEmptyLines) {
+    // Ignore pure horizontal rule dividers inside pasted lists
+    if (/^\s*[-*_—–]{3,}\s*$/.test(rawLine)) continue;
+
+    let match = rawLine.match(checkboxPattern);
+    if (match) {
+      const title = match[3].trim();
+      if (title) {
+        matchedCount++;
+        parsed.push({
+          indent: measureIndent(match[1]),
+          title,
+          completed: match[2].toLowerCase() === 'x',
+        });
+      }
+      continue;
+    }
+
+    match = rawLine.match(bulletPattern);
+    if (match) {
+      const title = match[2].trim();
+      if (title) {
+        matchedCount++;
+        parsed.push({
+          indent: measureIndent(match[1]),
+          title,
+          completed: false,
+        });
+      }
+      continue;
+    }
+
+    match = rawLine.match(numberedPattern);
+    if (match) {
+      const title = match[2].trim();
+      if (title) {
+        matchedCount++;
+        parsed.push({
+          indent: measureIndent(match[1]),
+          title,
+          completed: false,
+        });
+      }
+      continue;
+    }
+
+    // Non-list line: allow occasional plain continuation / unbulleted lines only if overall text is clearly a list
+    const plain = rawLine.trim();
+    const leadingWs = rawLine.match(/^(\s*)/)?.[1] || '';
+    if (plain) {
+      parsed.push({
+        indent: measureIndent(leadingWs),
+        title: plain,
+        completed: false,
+      });
+    }
+  }
+
+  // Must have at least 2 genuine bullet/dash/numbered items and at least 60% of lines must be list items
+  if (matchedCount < 2 || parsed.length < 2) return null;
+  if (matchedCount / parsed.length < 0.6) return null;
+
+  const baseTime = Date.now();
+  const batchRand = Math.random().toString(36).slice(2, 6);
+  let seq = 0;
+
+  const makeNode = (title: string, completed = false): Task => {
+    seq++;
+    return {
+      id: `task-${baseTime}-${seq}-${batchRand}`,
+      title,
+      completed,
+      listId,
+      notes: '',
+      subtasks: [],
+      createdAt: new Date(baseTime + seq).toISOString(),
+    };
+  };
+
+  const rootTask = makeNode(parentTitle, false);
+  const stack: { indent: number; node: Task }[] = [{ indent: -1, node: rootTask }];
+
+  for (const item of parsed) {
+    const node = makeNode(item.title, item.completed);
+    while (stack.length > 1 && item.indent <= stack[stack.length - 1].indent) {
+      stack.pop();
+    }
+    stack[stack.length - 1].node.subtasks.push(node);
+    stack.push({ indent: item.indent, node });
+  }
+
+  // Normalize completed subtasks neatly to the bottom inside each parent while preserving pasted order
+  const normalizeSubtree = (node: Task): Task => {
+    if (!node.subtasks || node.subtasks.length === 0) return node;
+    const normalizedChildren = node.subtasks.map(normalizeSubtree);
+    const hasCompleted = normalizedChildren.some((c) => c.completed);
+    return {
+      ...node,
+      subtasks: hasCompleted ? sortSubtasksByCompletion(normalizedChildren) : normalizedChildren,
+    };
+  };
+
+  const finalParent = normalizeSubtree(rootTask);
+
+  // Collect IDs of every node that has children so the pasted task opens expanded immediately
+  const expandIds: string[] = [];
+  const collectExpandable = (node: Task) => {
+    if (node.subtasks && node.subtasks.length > 0) {
+      expandIds.push(node.id);
+      for (const child of node.subtasks) collectExpandable(child);
+    }
+  };
+  collectExpandable(finalParent);
+
+  return {
+    parentTask: finalParent,
+    itemCount: parsed.length,
+    expandIds,
+  };
+}
