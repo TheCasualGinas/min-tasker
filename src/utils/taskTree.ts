@@ -948,13 +948,44 @@ export function parsePastedTaskList(
 ): ParsedPastedListResult | null {
   if (!rawText || typeof rawText !== 'string') return null;
 
-  const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
-  const nonEmptyLines = lines.filter((line) => line.trim().length > 0);
+  const normalizedText = rawText.replace(/\r\n?/g, '\n');
+  let lines = normalizedText.split('\n');
+  let nonEmptyLines = lines.filter((line) => line.trim().length > 0);
+
+  // Fallback for single-line flattened lists (e.g. when an Android IME converts newlines into spaces):
+  // Only triggers when the single line explicitly begins with a bullet/dash marker (e.g. "-A -B -C" or "• A • B")
+  // or a sequential numbered list ("1. A 2. B 3. C"), never on normal titles like "Metroidvania - Composer".
+  if (nonEmptyLines.length === 1) {
+    const single = nonEmptyLines[0].trim();
+    const startsWithBullet = /^[-–—*+•◦▪▫‣⁃·●○]\s*[^\s-–—*+•◦▪▫‣⁃·●○]/.test(single);
+    if (startsWithBullet) {
+      const splitBullet = single
+        .replace(/^[-–—*+•◦▪▫‣⁃·●○]\s*/, '')
+        .split(/\s+[-–—*+•◦▪▫‣⁃·●○]\s*(?=[^\s-–—*+•◦▪▫‣⁃·●○])/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (splitBullet.length >= 2) {
+        lines = splitBullet.map((item) => `- ${item}`);
+        nonEmptyLines = lines;
+      }
+    } else if (/^(?:\(1\)|1[.)])\s*\S/.test(single) && /\s+(?:\(2\)|2[.)])\s*\S/.test(single)) {
+      const splitNum = single
+        .split(/(?:^|\s+)(?=(?:\(\d+\)|\d+[.)])\s*\S)/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (splitNum.length >= 2) {
+        lines = splitNum;
+        nonEmptyLines = lines;
+      }
+    }
+  }
+
   if (nonEmptyLines.length < 2) return null;
 
-  const checkboxPattern = /^(\s*)(?:[-*+•◦▪▫‣⁃·●○–—]\s+)?\[([ xX])\]\s+(.+)$/;
-  const bulletPattern = /^(\s*)[-–—*+•◦▪▫‣⁃·●○]\s+(.+)$/;
-  const numberedPattern = /^(\s*)(?:\(?\d+(?:\.\d+)*[.)]|\d+\s*[-–—])\s+(.+)$/;
+  // Space after bullet/dash/number is optional so fast-typed lists like "-Thanh thao tác" or "1.Học EQ" parse cleanly!
+  const checkboxPattern = /^(\s*)(?:[-*+•◦▪▫‣⁃·●○–—]\s*)?\[([ xX])\]\s*(.+)$/;
+  const bulletPattern = /^(\s*)[-–—*+•◦▪▫‣⁃·●○]\s*([^\s-–—*+•◦▪▫‣⁃·●○].*)$/;
+  const numberedPattern = /^(\s*)(?:\(\d+(?:\.\d+)*\)\s*|\d+(?:\.\d+)*[.)]\s*|\d+\s+[-–—]\s+)(.+)$/;
 
   interface RawParsedItem {
     indent: number;

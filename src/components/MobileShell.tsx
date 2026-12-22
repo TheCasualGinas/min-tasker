@@ -223,7 +223,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.27');
+  const [appVersion, setAppVersion] = useState<string>('1.0.28');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -420,7 +420,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
   // Bottom auto-save task bar state (dedicated to current level tasks)
   const [draftText, setDraftText] = useState('');
-  const draftInputRef = useRef<HTMLInputElement>(null);
+  const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const draftTextRef = useRef(draftText);
   draftTextRef.current = draftText;
 
@@ -797,13 +797,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       setInlineSubtaskParentId(parentTaskId);
       setInlineSubtaskText('');
     });
-    const input = document.getElementById(`mobile-inline-subtask-${parentTaskId}`) as HTMLInputElement | null;
+    const input = document.getElementById(`mobile-inline-subtask-${parentTaskId}`) as HTMLTextAreaElement | null;
     if (input) {
       input.focus({ preventScroll: true });
       scrollElementIntoView(input);
     }
     setTimeout(() => {
-      const el = document.getElementById(`mobile-inline-subtask-${parentTaskId}`) as HTMLInputElement | null;
+      const el = document.getElementById(`mobile-inline-subtask-${parentTaskId}`) as HTMLTextAreaElement | null;
       if (el) {
         if (document.activeElement !== el) el.focus({ preventScroll: true });
         scrollElementIntoView(el);
@@ -1128,6 +1128,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     setDraftText('');
     if (inputEl) inputEl.value = '';
 
+    // If a bullet/dash/numbered list landed via an IME that bypassed onPaste, still convert into "Pasted Tasks"
+    if (onPasteListText?.(trimmed)) {
+      if (inputEl) inputEl.blur();
+      return true;
+    }
+
     if (keepFocus && !openChildSubtask) {
       keepDraftFocusUntilRef.current = Date.now() + 350;
     }
@@ -1151,7 +1157,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     const parentId = inlineSubtaskParentRef.current;
     if (!parentId) return;
 
-    const inputEl = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLInputElement | null;
+    const inputEl = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLTextAreaElement | null;
     const rawValue = inputEl ? inputEl.value : inlineSubtaskTextRef.current;
     const trimmed = rawValue.trim();
 
@@ -1160,6 +1166,13 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     if (inputEl) inputEl.value = '';
 
     if (trimmed) {
+      // If a bullet/dash/numbered list landed via IME, convert into "Pasted Tasks" under parentId
+      if (onPasteListText?.(trimmed, parentId)) {
+        inlineSubtaskParentRef.current = null;
+        setInlineSubtaskParentId(null);
+        return;
+      }
+
       if (mode === 'next-sibling') {
         // Protect against Android IME firing a transient blur right after Enter
         keepSubtaskFocusUntilRef.current = Date.now() + 350;
@@ -1174,7 +1187,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           inputEl.focus({ preventScroll: true });
         }
         requestAnimationFrame(() => {
-          const el = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLInputElement | null;
+          const el = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLTextAreaElement | null;
           if (el) {
             el.value = '';
             el.focus({ preventScroll: true });
@@ -1182,7 +1195,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           }
         });
         setTimeout(() => {
-          const el = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLInputElement | null;
+          const el = document.getElementById(`mobile-inline-subtask-${parentId}`) as HTMLTextAreaElement | null;
           if (el) {
             if (document.activeElement !== el) el.focus({ preventScroll: true });
             scrollElementIntoView(el);
@@ -1198,7 +1211,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
     }
   };
 
-  const handleDraftKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleDraftKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' || e.keyCode === 13) {
       e.preventDefault();
       commitDraftIfAny(e.shiftKey, !e.shiftKey);
@@ -1881,9 +1894,9 @@ export const MobileShell: React.FC<MobileShellProps> = ({
         >
           <LShapeIcon className="w-3.5 h-3.5 text-white/45 shrink-0" />
           <div className="w-[18px] h-[18px] rounded-full border-[1.75px] border-white/40 shrink-0" />
-          <input
+          <textarea
             id={`mobile-inline-subtask-${parentTask.id}`}
-            type="text"
+            rows={1}
             enterKeyHint="enter"
             autoFocus
             spellCheck={false}
@@ -1891,8 +1904,27 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             autoCapitalize="off"
             value={inlineSubtaskText}
             onChange={(e) => {
-              inlineSubtaskTextRef.current = e.target.value;
-              setInlineSubtaskText(e.target.value);
+              const val = e.target.value;
+              // Preserves newlines when Android Gboard clipboard history inserts via IME.commitText!
+              if (val.includes('\n')) {
+                if (onPasteListText?.(val, parentTask.id)) {
+                  inlineSubtaskTextRef.current = '';
+                  setInlineSubtaskText('');
+                  inlineSubtaskParentRef.current = null;
+                  setInlineSubtaskParentId(null);
+                  return;
+                }
+                // Single trailing newline from Android soft Enter key -> commit & advance to next subtask
+                if (val.endsWith('\n') && val.indexOf('\n') === val.length - 1) {
+                  const clean = val.slice(0, -1);
+                  inlineSubtaskTextRef.current = clean;
+                  e.target.value = clean;
+                  commitInlineSubtaskIfAny('next-sibling');
+                  return;
+                }
+              }
+              inlineSubtaskTextRef.current = val;
+              setInlineSubtaskText(val);
             }}
             onPaste={(e) => {
               const pasted = e.clipboardData?.getData('text/plain') || '';
@@ -1919,7 +1951,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             }}
             onBlur={() => {
               if (Date.now() < keepSubtaskFocusUntilRef.current) {
-                const el = document.getElementById(`mobile-inline-subtask-${parentTask.id}`) as HTMLInputElement | null;
+                const el = document.getElementById(`mobile-inline-subtask-${parentTask.id}`) as HTMLTextAreaElement | null;
                 if (el) {
                   el.focus({ preventScroll: true });
                   scrollElementIntoView(el);
@@ -1929,7 +1961,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               commitInlineSubtaskIfAny('close');
             }}
             placeholder="New subtask..."
-            className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[0.9375rem] leading-6 py-0.5 focus:outline-none tracking-[0.018em]"
+            className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[0.9375rem] leading-6 py-0.5 focus:outline-none tracking-[0.018em] resize-none overflow-hidden"
           />
           <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
             Add
@@ -3745,17 +3777,35 @@ export const MobileShell: React.FC<MobileShellProps> = ({
           }}
           className="flex items-center gap-2 px-4 py-2.5 mt-1 rounded-full border border-white/[0.13] focus-within:border-white/35 bg-black transition-colors"
         >
-          <input
+          <textarea
             ref={draftInputRef}
-            type="text"
+            rows={1}
             enterKeyHint="enter"
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
             value={draftText}
             onChange={(e) => {
-              draftTextRef.current = e.target.value;
-              setDraftText(e.target.value);
+              const val = e.target.value;
+              // Preserves newlines when Android Gboard clipboard history inserts via IME.commitText!
+              if (val.includes('\n')) {
+                if (onPasteListText?.(val)) {
+                  draftTextRef.current = '';
+                  setDraftText('');
+                  draftInputRef.current?.blur();
+                  return;
+                }
+                // Single trailing newline from Android soft Enter key -> commit cleanly
+                if (val.endsWith('\n') && val.indexOf('\n') === val.length - 1) {
+                  const clean = val.slice(0, -1);
+                  draftTextRef.current = clean;
+                  e.target.value = clean;
+                  commitDraftIfAny(false, true);
+                  return;
+                }
+              }
+              draftTextRef.current = val;
+              setDraftText(val);
             }}
             onPaste={(e) => {
               const pasted = e.clipboardData?.getData('text/plain') || '';
@@ -3776,7 +3826,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             }}
             placeholder=""
             aria-label={isDrilledDown ? 'Add new subtask' : 'Add new task'}
-            className="flex-1 bg-transparent border-none text-white text-[0.9375rem] font-normal focus:outline-none tracking-[0.018em] [word-spacing:0.12em]"
+            className="flex-1 bg-transparent border-none text-white text-[0.9375rem] leading-6 font-normal focus:outline-none tracking-[0.018em] [word-spacing:0.12em] resize-none overflow-hidden py-0"
           />
           <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
             Add
