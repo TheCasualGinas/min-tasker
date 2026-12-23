@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Trash2, GripVertical, FileText, Paperclip, ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Copy, FolderInput, Plus, Pin } from 'lucide-react';
 import { Task } from '../types';
+import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { saveTaskScrollTop } from '../utils/storage';
 import { consumeAndPlayTaskListFlip } from '../utils/flip';
 import {
@@ -461,7 +462,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     subtaskTextRef.current = '';
     setSubtaskText('');
     setTimeout(() => {
-      const input = document.getElementById(`inline-subtask-input-${parentId}`) as HTMLInputElement | null;
+      const input = document.getElementById(`inline-subtask-input-${parentId}`) as HTMLTextAreaElement | null;
       if (input) {
         input.focus({ preventScroll: true });
         scrollIntoViewIfOffscreen(input);
@@ -525,7 +526,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     setRenameTaskValue(targetTask.title);
     onSelectTask(targetTask.id);
     setTimeout(() => {
-      const input = document.getElementById(`rename-task-input-${targetTask.id}`) as HTMLInputElement | null;
+      const input = document.getElementById(`rename-task-input-${targetTask.id}`) as HTMLTextAreaElement | null;
       if (input) {
         input.focus({ preventScroll: true });
         input.selectionStart = input.selectionEnd = input.value.length;
@@ -702,7 +703,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       newTaskTitleRef.current = newTaskTitleRef.current + ch;
       setNewTaskTitle((prev) => prev + ch);
       setTimeout(() => {
-        const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+        const input = document.getElementById('new-task-inline-input') as HTMLTextAreaElement | null;
         if (input) {
           input.focus({ preventScroll: true });
           input.selectionStart = input.selectionEnd = input.value.length;
@@ -718,7 +719,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       newTaskTitleRef.current = '';
       setNewTaskTitle('');
       setTimeout(() => {
-        const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+        const input = document.getElementById('new-task-inline-input') as HTMLTextAreaElement | null;
         if (input) {
           input.focus({ preventScroll: true });
           scrollIntoViewIfOffscreen(input);
@@ -734,7 +735,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     };
   }, [activeListId, isDrilledDown]);
 
-  const handleNewTaskKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleNewTaskKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter') {
       e.stopPropagation();
       e.preventDefault();
@@ -755,7 +756,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
         if (trimmed) {
           onAddTask(trimmed, false);
           setTimeout(() => {
-            const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+            const input = document.getElementById('new-task-inline-input') as HTMLTextAreaElement | null;
             if (input) {
               input.focus({ preventScroll: true });
               scrollIntoViewIfOffscreen(input);
@@ -796,7 +797,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
       subtaskTextRef.current = '';
       setSubtaskText('');
       setTimeout(() => {
-        const input = document.getElementById(`inline-subtask-input-${targetId}`) as HTMLInputElement | null;
+        const input = document.getElementById(`inline-subtask-input-${targetId}`) as HTMLTextAreaElement | null;
         if (input) {
           input.focus({ preventScroll: true });
           scrollIntoViewIfOffscreen(input);
@@ -856,7 +857,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   // - Enter: saves task and keeps an empty input right below for next sibling task (cùng cấp)
   // - Shift + Enter: saves task and immediately creates a child subtask under it (nhỏ cấp hơn task vừa tạo)
   // - Backspace when empty: removes empty subtask input and pushes cursor up to last same-level subtask
-  const handleSubtaskKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, parentTask: Task) => {
+  const handleSubtaskKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>, parentTask: Task) => {
     const parentTaskId = parentTask.id;
     if (e.key === 'Enter') {
       e.stopPropagation();
@@ -877,7 +878,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
           onAddSubtask(parentTaskId, trimmed, false);
           setExpandedTaskIds((prev) => new Set(prev).add(parentTaskId));
           setTimeout(() => {
-            const input = document.getElementById(`inline-subtask-input-${parentTaskId}`) as HTMLInputElement | null;
+            const input = document.getElementById(`inline-subtask-input-${parentTaskId}`) as HTMLTextAreaElement | null;
             if (input) {
               input.focus({ preventScroll: true });
               scrollIntoViewIfOffscreen(input);
@@ -935,7 +936,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
   };
 
   const handleRenameTaskKeyDown = (
-    e: React.KeyboardEvent<HTMLInputElement>,
+    e: React.KeyboardEvent<HTMLTextAreaElement>,
     task: Task,
     _siblings: Task[],
     _index: number
@@ -992,13 +993,14 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
     const renderAddSubtaskControl = () =>
       hasInlineInput ? (
         <div
-          className="pt-2 pb-1 flex items-center gap-2.5 animate-task-in"
+          className="pt-2 pb-1 flex items-start gap-2.5 animate-task-in"
           style={{ paddingLeft: `${subIndentPx}px` }}
         >
-          <LShapeIcon className="w-3.5 h-3.5 text-white/40 shrink-0" />
-          <input
+          <div className="h-6 flex items-center justify-center shrink-0">
+            <LShapeIcon className="w-3.5 h-3.5 text-white/40 shrink-0" />
+          </div>
+          <AutoResizeTextarea
             id={`inline-subtask-input-${parentTask.id}`}
-            type="text"
             autoFocus
             spellCheck={false}
             autoCorrect="off"
@@ -1006,8 +1008,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             placeholder="New subtask..."
             value={subtaskText}
             onChange={(e) => {
-              subtaskTextRef.current = e.target.value;
-              setSubtaskText(e.target.value);
+              const val = e.target.value.replace(/\r?\n/g, ' ');
+              subtaskTextRef.current = val;
+              setSubtaskText(val);
             }}
             onPaste={(e) => {
               const pasted = e.clipboardData?.getData('text/plain') || '';
@@ -1020,7 +1023,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
             }}
             onKeyDown={(e) => handleSubtaskKeyDown(e, parentTask)}
             onBlur={() => handleSubtaskBlur(parentTask.id)}
-            className="flex-1 text-sm bg-transparent border-b border-white/35 text-white placeholder-white/30 focus:outline-none pb-0.5"
+            className="flex-1 text-[15px] leading-6 bg-transparent border-b border-white/35 text-white placeholder-white/30 focus:outline-none pb-0.5 [word-spacing:0.12em] tracking-[0.018em]"
           />
         </div>
       ) : isExpanded && subtasks.length > 0 ? (
@@ -1273,17 +1276,18 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
                   {/* Title / Inline Rename */}
                   {isRenaming ? (
-                    <input
+                    <AutoResizeTextarea
                       id={`rename-task-input-${st.id}`}
-                      type="text"
                       autoFocus
+                      placeCaretAtEnd
                       spellCheck={false}
                       autoCorrect="off"
                       autoCapitalize="off"
                       value={renameTaskValue}
                       onChange={(e) => {
-                        renameTaskValueRef.current = e.target.value;
-                        setRenameTaskValue(e.target.value);
+                        const val = e.target.value.replace(/\r?\n/g, ' ');
+                        renameTaskValueRef.current = val;
+                        setRenameTaskValue(val);
                       }}
                       onKeyDown={(e) => handleRenameTaskKeyDown(e, st, subtasks, subIndex)}
                       onBlur={() => handleSaveTaskRename(st.id)}
@@ -1821,17 +1825,18 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     {/* Title + optional subtle parent path for nested pinned subtasks */}
                     <div className="flex flex-col flex-1 min-w-0">
                       {isRenamingThisPinned ? (
-                        <input
+                        <AutoResizeTextarea
                           id={`rename-task-input-${pt.id}`}
-                          type="text"
                           autoFocus
+                          placeCaretAtEnd
                           spellCheck={false}
                           autoCorrect="off"
                           autoCapitalize="off"
                           value={renameTaskValue}
                           onChange={(e) => {
-                            renameTaskValueRef.current = e.target.value;
-                            setRenameTaskValue(e.target.value);
+                            const val = e.target.value.replace(/\r?\n/g, ' ');
+                            renameTaskValueRef.current = val;
+                            setRenameTaskValue(val);
                           }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
@@ -2131,7 +2136,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                       newTaskTitleRef.current = '';
                       setNewTaskTitle('');
                       setTimeout(() => {
-                        const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+                        const input = document.getElementById('new-task-inline-input') as HTMLTextAreaElement | null;
                         if (input) input.focus({ preventScroll: true });
                       }, 30);
                     }}
@@ -2176,7 +2181,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     newTaskTitleRef.current = '';
                     setNewTaskTitle('');
                     setTimeout(() => {
-                      const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+                      const input = document.getElementById('new-task-inline-input') as HTMLTextAreaElement | null;
                       if (input) {
                         input.focus({ preventScroll: true });
                         scrollIntoViewIfOffscreen(input);
@@ -2212,9 +2217,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                           } rounded-full border border-white/35`}
                         />
                       </div>
-                      <input
+                      <AutoResizeTextarea
                         id="new-task-inline-input"
-                        type="text"
                         autoFocus
                         spellCheck={false}
                         autoCorrect="off"
@@ -2222,8 +2226,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                         placeholder="New subtask..."
                         value={newTaskTitle}
                         onChange={(e) => {
-                          newTaskTitleRef.current = e.target.value;
-                          setNewTaskTitle(e.target.value);
+                          const val = e.target.value.replace(/\r?\n/g, ' ');
+                          newTaskTitleRef.current = val;
+                          setNewTaskTitle(val);
                         }}
                         onPaste={(e) => {
                           const pasted = e.clipboardData?.getData('text/plain') || '';
@@ -2496,17 +2501,18 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
 
                     {/* Task title with right-click rename */}
                     {isRenamingThisTask ? (
-                      <input
+                      <AutoResizeTextarea
                         id={`rename-task-input-${task.id}`}
-                        type="text"
                         autoFocus
+                        placeCaretAtEnd
                         spellCheck={false}
                         autoCorrect="off"
                         autoCapitalize="off"
                         value={renameTaskValue}
                         onChange={(e) => {
-                          renameTaskValueRef.current = e.target.value;
-                          setRenameTaskValue(e.target.value);
+                          const val = e.target.value.replace(/\r?\n/g, ' ');
+                          renameTaskValueRef.current = val;
+                          setRenameTaskValue(val);
                         }}
                         onKeyDown={(e) => handleRenameTaskKeyDown(e, task, tasks, taskIndex)}
                         onBlur={() => handleSaveTaskRename(task.id)}
@@ -2743,7 +2749,7 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                 newTaskTitleRef.current = '';
                 setNewTaskTitle('');
                 setTimeout(() => {
-                  const input = document.getElementById('new-task-inline-input') as HTMLInputElement | null;
+                  const input = document.getElementById('new-task-inline-input') as HTMLTextAreaElement | null;
                   if (input) {
                     input.focus({ preventScroll: true });
                     scrollIntoViewIfOffscreen(input);
@@ -2781,9 +2787,8 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                     } rounded-full border border-white/35`}
                   />
                 </div>
-                <input
+                <AutoResizeTextarea
                   id="new-task-inline-input"
-                  type="text"
                   autoFocus
                   spellCheck={false}
                   autoCorrect="off"
@@ -2791,8 +2796,9 @@ export const CenterTaskView: React.FC<CenterTaskViewProps> = ({
                   placeholder="New task..."
                   value={newTaskTitle}
                   onChange={(e) => {
-                    newTaskTitleRef.current = e.target.value;
-                    setNewTaskTitle(e.target.value);
+                    const val = e.target.value.replace(/\r?\n/g, ' ');
+                    newTaskTitleRef.current = val;
+                    setNewTaskTitle(val);
                   }}
                   onPaste={(e) => {
                     const pasted = e.clipboardData?.getData('text/plain') || '';

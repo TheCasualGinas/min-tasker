@@ -31,6 +31,7 @@ import {
 import { Attachment, Task, TaskList } from '../types';
 import { patchViewState, saveTaskScrollTop } from '../utils/storage';
 import { LShapeIcon, FullViewIcon, AnimatedCheckIcon } from './CenterTaskView';
+import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { ObsidianEditor, ObsidianEditorHandle } from './ObsidianEditor';
 import { AttachmentSection } from './AttachmentSection';
 import {
@@ -223,7 +224,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const [noteSheetMode, setNoteSheetMode] = useState<NoteSheetMode>(() =>
     initialNoteSheetMode === 'half' || initialNoteSheetMode === 'full' ? initialNoteSheetMode : 'closed'
   );
-  const [appVersion, setAppVersion] = useState<string>('1.0.28');
+  const [appVersion, setAppVersion] = useState<string>('1.0.29');
 
   // Responsive Mobile Zoom (0.75 -> 1.35 via html root font-size so text wraps cleanly without clipping!)
   const clampMobileZoom = (val: number) =>
@@ -1677,7 +1678,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       setRenameTaskValue(targetTask.title);
       setActiveActionTaskId(null);
     });
-    const input = document.getElementById(`mobile-rename-task-${targetTask.id}`) as HTMLInputElement | null;
+    const input = document.getElementById(`mobile-rename-task-${targetTask.id}`) as HTMLTextAreaElement | null;
     if (input) {
       input.focus({ preventScroll: true });
       input.selectionStart = input.selectionEnd = input.value.length;
@@ -1712,7 +1713,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   };
 
   const handleRenameTaskKeyDown = (
-    e: React.KeyboardEvent<HTMLInputElement>,
+    e: React.KeyboardEvent<HTMLTextAreaElement>,
     task: Task,
     _siblings: Task[],
     _index: number
@@ -1889,14 +1890,17 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             commitInlineSubtaskIfAny('next-sibling');
           }}
           onClick={(e) => e.stopPropagation()}
-          className="flex items-center gap-2.5 py-1.5 pr-2 animate-task-in"
+          className="flex items-start gap-2.5 py-1.5 pr-2 animate-task-in"
           style={{ paddingLeft: `${Math.min(depth, 4) * 18 + 6}px` }}
         >
-          <LShapeIcon className="w-3.5 h-3.5 text-white/45 shrink-0" />
-          <div className="w-[18px] h-[18px] rounded-full border-[1.75px] border-white/40 shrink-0" />
-          <textarea
+          <div className="h-6 flex items-center justify-center shrink-0">
+            <LShapeIcon className="w-3.5 h-3.5 text-white/45 shrink-0" />
+          </div>
+          <div className="h-6 flex items-center justify-center shrink-0">
+            <div className="w-[18px] h-[18px] rounded-full border-[1.75px] border-white/40 shrink-0" />
+          </div>
+          <AutoResizeTextarea
             id={`mobile-inline-subtask-${parentTask.id}`}
-            rows={1}
             enterKeyHint="enter"
             autoFocus
             spellCheck={false}
@@ -1961,21 +1965,23 @@ export const MobileShell: React.FC<MobileShellProps> = ({
               commitInlineSubtaskIfAny('close');
             }}
             placeholder="New subtask..."
-            className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[0.9375rem] leading-6 py-0.5 focus:outline-none tracking-[0.018em] resize-none overflow-hidden"
+            className="flex-1 bg-transparent border-b border-white/35 focus:border-white/70 text-white placeholder-white/30 text-[0.9375rem] leading-6 py-0.5 focus:outline-none tracking-[0.018em] [word-spacing:0.12em]"
           />
           <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
             Add
           </button>
           {inlineSubtaskText.trim().length > 0 && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => commitInlineSubtaskIfAny('child')}
-              title="Save and add nested subtask"
-              className="p-1 text-white/50 active:text-white shrink-0"
-            >
-              <CornerDownRight className="w-4 h-4" />
-            </button>
+            <div className="h-6 flex items-center justify-center shrink-0">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => commitInlineSubtaskIfAny('child')}
+                title="Save and add nested subtask"
+                className="p-1 text-white/50 active:text-white shrink-0"
+              >
+                <CornerDownRight className="w-4 h-4" />
+              </button>
+            </div>
           )}
         </form>
       ) : isExpanded && subtasks.length > 0 ? (
@@ -2225,22 +2231,31 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                     </div>
 
                     {isRenaming ? (
-                      <input
+                      <AutoResizeTextarea
                         id={`mobile-rename-task-${st.id}`}
-                        type="text"
                         autoFocus
+                        placeCaretAtEnd
+                        enterKeyHint="done"
                         spellCheck={false}
                         autoCorrect="off"
                         autoCapitalize="off"
                         value={renameTaskValue}
                         onChange={(e) => {
-                          renameTaskValueRef.current = e.target.value;
-                          setRenameTaskValue(e.target.value);
+                          const raw = e.target.value;
+                          if (raw.includes('\n')) {
+                            const clean = raw.replace(/\r?\n/g, ' ').trim();
+                            renameTaskValueRef.current = clean;
+                            setRenameTaskValue(clean);
+                            handleSaveTaskRename(st.id);
+                            return;
+                          }
+                          renameTaskValueRef.current = raw;
+                          setRenameTaskValue(raw);
                         }}
                         onKeyDown={(e) => handleRenameTaskKeyDown(e, st, subtasks, subIndex)}
                         onBlur={() => handleSaveTaskRename(st.id)}
                         onClick={(e) => e.stopPropagation()}
-                        className="bg-transparent border-b border-white text-white text-[0.9375rem] leading-6 font-normal focus:outline-none w-full"
+                        className="bg-transparent border-b border-white text-white text-[0.9375rem] leading-6 font-normal [word-spacing:0.12em] tracking-[0.018em] focus:outline-none w-full"
                       />
                     ) : (
                       <span
@@ -2901,22 +2916,31 @@ export const MobileShell: React.FC<MobileShellProps> = ({
                       {/* Title + optional subtle parent path */}
                       <div className="flex flex-col flex-1 min-w-0">
                         {isRenamingThisPinned ? (
-                          <input
+                          <AutoResizeTextarea
                             id={`mobile-rename-task-${pt.id}`}
-                            type="text"
                             autoFocus
+                            placeCaretAtEnd
+                            enterKeyHint="done"
                             spellCheck={false}
                             autoCorrect="off"
                             autoCapitalize="off"
                             value={renameTaskValue}
                             onChange={(e) => {
-                              renameTaskValueRef.current = e.target.value;
-                              setRenameTaskValue(e.target.value);
+                              const raw = e.target.value;
+                              if (raw.includes('\n')) {
+                                const clean = raw.replace(/\r?\n/g, ' ').trim();
+                                renameTaskValueRef.current = clean;
+                                setRenameTaskValue(clean);
+                                handleSaveTaskRename(pt.id);
+                                return;
+                              }
+                              renameTaskValueRef.current = raw;
+                              setRenameTaskValue(raw);
                             }}
                             onKeyDown={(e) => handleRenameTaskKeyDown(e, pt, [], 0)}
                             onBlur={() => handleSaveTaskRename(pt.id)}
                             onClick={(e) => e.stopPropagation()}
-                            className="bg-transparent border-b border-white text-white text-[1.0625rem] leading-7 font-normal focus:outline-none w-full"
+                            className="bg-transparent border-b border-white text-white text-[1.0625rem] leading-7 font-normal tracking-[0.018em] [word-spacing:0.12em] focus:outline-none w-full"
                           />
                         ) : (
                           <span
@@ -3424,22 +3448,31 @@ export const MobileShell: React.FC<MobileShellProps> = ({
 
                     {/* Title / inline rename */}
                     {isRenaming ? (
-                      <input
+                      <AutoResizeTextarea
                         id={`mobile-rename-task-${task.id}`}
-                        type="text"
                         autoFocus
+                        placeCaretAtEnd
+                        enterKeyHint="done"
                         spellCheck={false}
                         autoCorrect="off"
                         autoCapitalize="off"
                         value={renameTaskValue}
                         onChange={(e) => {
-                          renameTaskValueRef.current = e.target.value;
-                          setRenameTaskValue(e.target.value);
+                          const raw = e.target.value;
+                          if (raw.includes('\n')) {
+                            const clean = raw.replace(/\r?\n/g, ' ').trim();
+                            renameTaskValueRef.current = clean;
+                            setRenameTaskValue(clean);
+                            handleSaveTaskRename(task.id);
+                            return;
+                          }
+                          renameTaskValueRef.current = raw;
+                          setRenameTaskValue(raw);
                         }}
                         onKeyDown={(e) => handleRenameTaskKeyDown(e, task, scopeTasks, taskIndex)}
                         onBlur={() => handleSaveTaskRename(task.id)}
                         onClick={(e) => e.stopPropagation()}
-                        className="bg-transparent border-b border-white text-white text-[1.0625rem] leading-7 font-normal focus:outline-none w-full"
+                        className="bg-transparent border-b border-white text-white text-[1.0625rem] leading-7 font-normal tracking-[0.018em] [word-spacing:0.12em] focus:outline-none w-full"
                       />
                     ) : (
                       <span
@@ -3775,11 +3808,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             e.preventDefault();
             commitDraftIfAny(false, true);
           }}
-          className="flex items-center gap-2 px-4 py-2.5 mt-1 rounded-full border border-white/[0.13] focus-within:border-white/35 bg-black transition-colors"
+          className="flex items-end gap-2 px-4 py-2.5 mt-1 rounded-3xl border border-white/[0.13] focus-within:border-white/35 bg-black transition-colors"
         >
-          <textarea
+          <AutoResizeTextarea
             ref={draftInputRef}
-            rows={1}
+            maxHeightPx={120}
             enterKeyHint="enter"
             spellCheck={false}
             autoCorrect="off"
@@ -3826,7 +3859,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({
             }}
             placeholder=""
             aria-label={isDrilledDown ? 'Add new subtask' : 'Add new task'}
-            className="flex-1 bg-transparent border-none text-white text-[0.9375rem] leading-6 font-normal focus:outline-none tracking-[0.018em] [word-spacing:0.12em] resize-none overflow-hidden py-0"
+            className="flex-1 bg-transparent border-none text-white text-[0.9375rem] leading-6 font-normal focus:outline-none tracking-[0.018em] [word-spacing:0.12em] py-0"
           />
           <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
             Add

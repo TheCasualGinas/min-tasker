@@ -720,14 +720,20 @@ export function insertTaskAfterInTree(
 
 /**
  * Recursively sets `completed` on a task and every nested descendant subtask (dividers remain untouched).
+ * Marking a task completed automatically clears its `pinned` status.
  */
 export function setSubtreeCompleted(task: Task, completed: boolean): Task {
   if (isDividerTask(task)) return task;
-  return {
+  const next: Task = {
     ...task,
     completed,
     subtasks: (task.subtasks || []).map((st) => setSubtreeCompleted(st, completed)),
   };
+  if (completed) {
+    delete next.pinned;
+    delete next.pinnedAt;
+  }
+  return next;
 }
 
 /**
@@ -747,9 +753,9 @@ export interface SubtaskToggleResult {
 
 /**
  * Toggles a subtask (cascading down to its own descendants), sorts completed subtasks below active ones,
- * and bubbles completion status up through every ancestor:
- * - If all real (non-divider) subtasks of an ancestor are completed -> ancestor auto-completes (recursively up to root).
- * - If a subtask is uncompleted while an ancestor was completed -> ancestor auto-uncompletes (recursively up to root).
+ * and syncs ancestor state:
+ * - Completing subtasks never auto-completes parent tasks (parent completion stays manual).
+ * - Uncompleting a subtask while an ancestor was completed auto-uncompletes that ancestor (recursively up to root).
  */
 export function toggleSubtaskAndSyncAncestors(
   tasks: Task[],
@@ -771,12 +777,7 @@ export function toggleSubtaskAndSyncAncestors(
     if (!ancestor) break;
 
     const sortedSubtasks = sortSubtasksByCompletion(ancestor.subtasks || [], changedChildId);
-    const nextAncestorCompleted = nextCompleted
-      ? areAllRealSubtasksCompleted(sortedSubtasks)
-        ? true
-        : ancestor.completed
-      : false;
-
+    const nextAncestorCompleted = nextCompleted ? ancestor.completed : false;
     const stateChanged = nextAncestorCompleted !== ancestor.completed;
 
     nextTasks = updateTaskInTree(nextTasks, ancestorId, (node) => ({
